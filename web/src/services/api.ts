@@ -1,5 +1,9 @@
 import type {
   CreateUploadResponse,
+  DeviceCatalogResponse,
+  DeviceStatusResponse,
+  DeviceSyncProgress,
+  DeviceSyncRequest,
   FolderSummary,
   MediaFilterState,
   MediaItem,
@@ -453,6 +457,44 @@ export async function uploadMultipartToS3(
   }
 }
 
+// Device Bridge API
+export async function fetchDeviceStatus(): Promise<DeviceStatusResponse> {
+  const res = await fetch(`${API_BASE}/device/status`);
+  if (!res.ok) {
+    throw new Error('Failed to query device status');
+  }
+  return res.json();
+}
+
+export async function fetchDeviceCatalog(): Promise<DeviceCatalogResponse> {
+  const res = await fetch(`${API_BASE}/device/catalog`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Failed to inspect device media catalog' }));
+    throw new Error(err.error || 'Failed to inspect device media catalog');
+  }
+  return res.json();
+}
+
+export async function startDeviceSync(payload: DeviceSyncRequest): Promise<{ status: string; total_files: number; message?: string }> {
+  const res = await fetch(`${API_BASE}/device/sync`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Failed to initiate device sync' }));
+    throw new Error(err.error || 'Failed to initiate device sync');
+  }
+  return res.json();
+}
+
+export async function fetchDeviceSyncProgress(): Promise<DeviceSyncProgress> {
+  const res = await fetch(`${API_BASE}/device/sync/status`);
+  if (!res.ok) {
+    throw new Error('Failed to get device sync progress');
+  }
+  return res.json();
+}
 
 // Helpers
 export function formatBytes(bytes: number): string {

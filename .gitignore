@@ -28,3 +28,7 @@ Thumbs.db
 
 # Docker volume data if mounted locally
 postgres_data/
+
+# Wormhole device bridge binary and staging
+backend/bin/
+.wormhole_staging/

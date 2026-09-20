@@ -120,8 +120,14 @@ echo -e "  ${GREEN}✓ Environment configured for branch '${CURRENT_BRANCH}':${N
 echo ""
 
 # --- 4. Backend Dependencies ---
-echo -e "${BLUE}${BOLD}[4/5] Checking & Compiling Backend Rust Crates...${NC}"
+echo -e "${BLUE}${BOLD}[4/5] Checking & Compiling Backend Rust Crates & Device Bridge...${NC}"
 cargo check --bin backend
+if command -v swiftc &> /dev/null && [ -f "${REPO_ROOT}/backend/src/device_bridge/main.swift" ]; then
+    mkdir -p "${REPO_ROOT}/backend/bin"
+    echo -e "  ⚙️ Compiling native Apple ImageCaptureCore device bridge..."
+    swiftc -O "${REPO_ROOT}/backend/src/device_bridge/main.swift" -o "${REPO_ROOT}/backend/bin/wormhole-device-bridge"
+    echo -e "  ${GREEN}✓ Native device bridge compiled:${NC} backend/bin/wormhole-device-bridge"
+fi
 echo -e "  ${GREEN}✓ Backend compilation and dependencies verified.${NC}"
 
 echo ""

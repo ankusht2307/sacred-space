@@ -224,6 +224,88 @@ pub fn detect_media_type(mime: &str, filename: &str) -> String {
     }
 }
 
+// ==========================================
+// Device Bridge & S3 Sync Models
+// ==========================================
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct DeviceStatusResponse {
+    pub connected: bool,
+    pub name: Option<String>,
+    pub model: Option<String>,
+    pub locked: bool,
+    #[serde(rename = "batteryLevel")]
+    pub battery_level: Option<i32>,
+    #[serde(rename = "totalFiles")]
+    pub total_files: Option<usize>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct DeviceMediaFile {
+    pub name: String,
+    #[serde(rename = "sizeBytes")]
+    pub size_bytes: i64,
+    #[serde(rename = "creationDate")]
+    pub creation_date: Option<String>,
+    pub year: i32,
+    pub month: String,
+    pub uti: Option<String>,
+    #[serde(rename = "isMovie")]
+    pub is_movie: bool,
+    pub width: i32,
+    pub height: i32,
+    #[serde(rename = "durationSeconds")]
+    pub duration_seconds: Option<f64>,
+    pub already_in_vault: Option<bool>,
+    pub vault_folder: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct DeviceCatalogRawOutput {
+    pub connected: bool,
+    #[serde(rename = "deviceName")]
+    pub device_name: String,
+    #[serde(rename = "totalCount")]
+    pub total_count: usize,
+    pub files: Vec<DeviceMediaFile>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct DeviceCatalogResponse {
+    pub connected: bool,
+    pub device_name: String,
+    pub total_count: usize,
+    pub already_synced_count: usize,
+    pub new_items_count: usize,
+    pub files: Vec<DeviceMediaFile>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct DeviceSyncRequest {
+    pub base_folder: Option<String>,
+    pub auto_year_month: Option<bool>,
+    pub only_new: Option<bool>,
+    pub media_filter: Option<String>,
+    pub file_names: Option<Vec<String>>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct DeviceSyncProgress {
+    pub is_syncing: bool,
+    pub device_name: Option<String>,
+    pub current_file: Option<String>,
+    pub current_index: usize,
+    pub total_files: usize,
+    pub bytes_synced: u64,
+    pub total_bytes: u64,
+    pub current_folder: Option<String>,
+    pub status: String,
+    pub error: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

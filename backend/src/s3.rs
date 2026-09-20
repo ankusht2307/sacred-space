@@ -135,6 +135,16 @@ impl S3Storage {
         Ok(resp.e_tag().unwrap_or_default().replace('"', ""))
     }
 
+    /// Upload file helper forwarding to put_object_data
+    pub async fn upload_file(
+        &self,
+        s3_key: &str,
+        mime_type: &str,
+        data: Vec<u8>,
+    ) -> Result<String, AppError> {
+        self.put_object_data(s3_key, mime_type, data).await
+    }
+
     /// Retrieve object bytes directly from S3/MinIO
     pub async fn get_object_bytes(&self, s3_key: &str) -> Result<(Vec<u8>, String), AppError> {
         let resp = self

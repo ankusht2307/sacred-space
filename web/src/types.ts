@@ -75,3 +75,59 @@ export interface MediaFilterState {
   folder?: string;
 }
 
+export interface DeviceStatusResponse {
+  connected: boolean;
+  name?: string | null;
+  model?: string | null;
+  locked: boolean;
+  batteryLevel?: number | null;
+  totalFiles?: number | null;
+  error?: string | null;
+}
+
+export interface DeviceMediaFile {
+  name: string;
+  sizeBytes: number;
+  creationDate?: string | null;
+  year: number;
+  month: string;
+  uti?: string | null;
+  isMovie: boolean;
+  width: number;
+  height: number;
+  durationSeconds?: number | null;
+  already_in_vault?: boolean | null;
+  vault_folder?: string | null;
+}
+
+export interface DeviceCatalogResponse {
+  connected: boolean;
+  device_name: string;
+  total_count: number;
+  already_synced_count: number;
+  new_items_count: number;
+  files: DeviceMediaFile[];
+  error?: string | null;
+}
+
+export interface DeviceSyncRequest {
+  base_folder?: string;
+  auto_year_month?: boolean;
+  only_new?: boolean;
+  media_filter?: 'all' | 'photos' | 'videos';
+  file_names?: string[];
+}
+
+export interface DeviceSyncProgress {
+  is_syncing: boolean;
+  device_name?: string | null;
+  current_file?: string | null;
+  current_index: number;
+  total_files: number;
+  bytes_synced: number;
+  total_bytes: number;
+  current_folder?: string | null;
+  status: string;
+  error?: string | null;
+}
+

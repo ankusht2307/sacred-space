@@ -1,3 +1,4 @@
+use crate::handlers::device;
 use crate::handlers::media;
 use crate::handlers::upload::{self, AppState};
 use axum::{
@@ -70,6 +71,11 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/media/:id/download", get(media::download_media))
         .route("/api/stats", get(media::get_stats))
         .route("/api/folders", get(media::list_folders).delete(media::delete_folder))
+        // iPhone Direct Tethered Sync endpoints
+        .route("/api/device/status", get(device::get_device_status))
+        .route("/api/device/catalog", get(device::get_device_catalog))
+        .route("/api/device/sync", post(device::start_device_sync))
+        .route("/api/device/sync/status", get(device::get_sync_status))
         .layer(cors)
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())

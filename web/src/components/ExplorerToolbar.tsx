@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
 import {
   FolderPlus,
+  Plus,
   RefreshCw,
   Search,
+  Smartphone,
   UploadCloud,
   X,
-  Plus,
 } from 'lucide-react';
-import type { MediaFilterState } from '../types';
+import type { DeviceStatusResponse, MediaFilterState } from '../types';
 
 interface ExplorerToolbarProps {
   currentPath: string;
@@ -17,6 +18,8 @@ interface ExplorerToolbarProps {
   isLoading: boolean;
   onOpenUpload: () => void;
   onCreateFolder: (folderName: string) => void;
+  onOpeniPhoneSync?: () => void;
+  deviceStatus?: DeviceStatusResponse | null;
 }
 
 export const ExplorerToolbar: React.FC<ExplorerToolbarProps> = ({
@@ -27,6 +30,8 @@ export const ExplorerToolbar: React.FC<ExplorerToolbarProps> = ({
   isLoading,
   onOpenUpload,
   onCreateFolder,
+  onOpeniPhoneSync,
+  deviceStatus,
 }) => {
   const [isCreatingFolder, setIsCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -153,6 +158,35 @@ export const ExplorerToolbar: React.FC<ExplorerToolbarProps> = ({
             {isRoot ? 'Upload to Vault' : `Upload to "${currentFolderName}"`}
           </span>
         </button>
+
+        {/* iPhone Direct Sync Button */}
+        {onOpeniPhoneSync && (
+          <button
+            type="button"
+            onClick={onOpeniPhoneSync}
+            className="btn-toolbar-iphone"
+            title={
+              deviceStatus?.connected
+                ? `iPhone connected: ${deviceStatus.name || 'iPhone'} (${
+                    deviceStatus.locked ? 'Locked' : 'Unlocked'
+                  })`
+                : 'Connect iPhone via USB for direct S3 vault sync'
+            }
+          >
+            <Smartphone size={15} />
+            <span>iPhone Sync</span>
+            {deviceStatus?.connected && (
+              <span
+                className={
+                  deviceStatus.locked
+                    ? 'iphone-badge-locked'
+                    : 'iphone-badge-connected'
+                }
+                title={deviceStatus.locked ? 'Device is locked' : 'Device is ready'}
+              />
+            )}
+          </button>
+        )}
       </div>
     </div>
   );

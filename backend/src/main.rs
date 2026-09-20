@@ -40,6 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         db,
         s3,
         config: config.clone(),
+        sync_progress: Arc::new(tokio::sync::RwLock::new(backend::models::DeviceSyncProgress::default())),
     };
 
     let app = routes::create_router(state);

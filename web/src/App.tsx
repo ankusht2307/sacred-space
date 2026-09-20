@@ -9,15 +9,24 @@ import { MediaGrid } from './components/MediaGrid';
 import { MediaViewer } from './components/MediaViewer';
 import { StatsBar } from './components/StatsBar';
 import { UploadModal } from './components/UploadModal';
+import { IPhoneSyncModal } from './components/iPhoneSyncModal';
 import {
   deleteFolder,
   deleteMedia,
+  fetchDeviceStatus,
   fetchFolders,
   fetchMedia,
   fetchStats,
   updateMedia,
 } from './services/api';
-import type { FolderSummary, MediaFilterState, MediaItem, PaginatedMedia, StorageStats } from './types';
+import type {
+  DeviceStatusResponse,
+  FolderSummary,
+  MediaFilterState,
+  MediaItem,
+  PaginatedMedia,
+  StorageStats,
+} from './types';
 
 /**
  * Extracts immediate child folders for a given directory path from the flat list of all folders
@@ -83,6 +92,29 @@ export function App() {
   const [deleteTargetFolder, setDeleteTargetFolder] = useState<FolderSummary | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [isIPhoneSyncOpen, setIsIPhoneSyncOpen] = useState(false);
+  const [deviceStatus, setDeviceStatus] = useState<DeviceStatusResponse | null>(null);
+
+  // Background USB status check for live toolbar pill
+  useEffect(() => {
+    let isSubscribed = true;
+    const checkDev = async () => {
+      try {
+        const s = await fetchDeviceStatus();
+        if (isSubscribed) {
+          setDeviceStatus(s);
+        }
+      } catch {
+        // ignore if not connected
+      }
+    };
+    checkDev();
+    const interval = setInterval(checkDev, 4000);
+    return () => {
+      isSubscribed = false;
+      clearInterval(interval);
+    };
+  }, []);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -261,6 +293,17 @@ export function App() {
     showToast('Uploads completed & synced to S3');
   };
 
+  const handleiPhoneSyncComplete = (targetFolder?: string) => {
+    loadStats();
+    loadFolders();
+    if (targetFolder) {
+      handleNavigate(targetFolder);
+    } else {
+      loadMedia();
+    }
+    showToast('iPhone photos successfully backed up to S3 Vault!');
+  };
+
   const hasActiveSearch = Boolean(filters.search.trim());
 
   return (
@@ -297,6 +340,8 @@ export function App() {
           isLoading={isLoading}
           onOpenUpload={() => setIsUploadOpen(true)}
           onCreateFolder={handleCreateFolder}
+          onOpeniPhoneSync={() => setIsIPhoneSyncOpen(true)}
+          deviceStatus={deviceStatus}
         />
 
         {/* Hierarchical Explorer Grid (Folders & Files) */}
@@ -330,6 +375,15 @@ export function App() {
           onUploadSuccess={handleUploadSuccess}
           initialFolder={currentPath}
           availableFolders={folders}
+        />
+      )}
+
+      {/* Native USB iPhone Direct Sync Modal */}
+      {isIPhoneSyncOpen && (
+        <IPhoneSyncModal
+          isOpen={isIPhoneSyncOpen}
+          onClose={() => setIsIPhoneSyncOpen(false)}
+          onSyncComplete={handleiPhoneSyncComplete}
         />
       )}
 
