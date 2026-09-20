@@ -1,0 +1,286 @@
+import type {
+  CreateUploadResponse,
+  FolderSummary,
+  MediaFilterState,
+  MediaItem,
+  PaginatedMedia,
+  StorageStats,
+} from '../types';
+
+const API_BASE = '/api';
+
+export async function fetchMedia(
+  filters: MediaFilterState,
+  page: number = 1,
+  limit: number = 50
+): Promise<PaginatedMedia> {
+  const params = new URLSearchParams();
+  params.set('page', page.toString());
+  params.set('limit', limit.toString());
+  if (filters.mediaType && filters.mediaType !== 'all') {
+    params.set('media_type', filters.mediaType);
+  }
+  if (filters.isFavorite !== null) {
+    params.set('is_favorite', filters.isFavorite.toString());
+  }
+  if (filters.search.trim()) {
+    params.set('search', filters.search.trim());
+  }
+  if (filters.sort) {
+    params.set('sort', filters.sort);
+  }
+  if (filters.folder && filters.folder !== 'All') {
+    params.set('folder', filters.folder);
+  }
+
+  const res = await fetch(`${API_BASE}/media?${params.toString()}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Failed to fetch media' }));
+    throw new Error(err.error || 'Failed to fetch media');
+  }
+  return res.json();
+}
+
+export async function fetchMediaById(id: string): Promise<MediaItem> {
+  const res = await fetch(`${API_BASE}/media/${id}`);
+  if (!res.ok) {
+    throw new Error('Failed to fetch media details');
+  }
+  return res.json();
+}
+
+export async function fetchFolders(): Promise<FolderSummary[]> {
+  const res = await fetch(`${API_BASE}/folders`);
+  if (!res.ok) {
+    throw new Error('Failed to fetch folders');
+  }
+  return res.json();
+}
+
+export async function deleteFolder(folderPath: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/folders?path=${encodeURIComponent(folderPath)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Failed to delete folder' }));
+    throw new Error(err.error || 'Failed to delete folder');
+  }
+}
+
+export async function updateMedia(
+  id: string,
+  updates: { caption?: string; tags?: string[]; is_favorite?: boolean; folder_path?: string }
+): Promise<MediaItem> {
+  const res = await fetch(`${API_BASE}/media/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  });
+  if (!res.ok) {
+    throw new Error('Failed to update media item');
+  }
+  return res.json();
+}
+
+export async function deleteMedia(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/media/${id}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    throw new Error('Failed to delete media item');
+  }
+}
+
+export async function fetchStats(): Promise<StorageStats> {
+  const res = await fetch(`${API_BASE}/stats`);
+  if (!res.ok) {
+    throw new Error('Failed to fetch storage statistics');
+  }
+  return res.json();
+}
+
+export async function requestPresignedUpload(
+  file: File,
+  folderPath?: string
+): Promise<CreateUploadResponse> {
+  const res = await fetch(`${API_BASE}/uploads/presign`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      filename: file.name,
+      mime_type: file.type || 'application/octet-stream',
+      size_bytes: file.size,
+      folder_path: folderPath || '/',
+    }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Upload presign request failed' }));
+    throw new Error(err.error || 'Presign request failed');
+  }
+
+  return res.json();
+}
+
+/**
+ * Uploads directly from browser to AWS S3 using XMLHttpRequest for accurate upload progress tracking
+ */
+export function uploadToS3(
+  presignedUrl: string,
+  file: File,
+  onProgress: (pct: number) => void
+): Promise<string | undefined> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', presignedUrl, true);
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) {
+        const percent = Math.round((event.loaded / event.total) * 100);
+        onProgress(percent);
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const etag = xhr.getResponseHeader('ETag')?.replace(/"/g, '') || undefined;
+        resolve(etag);
+      } else {
+        reject(new Error(`S3 upload failed with status ${xhr.status}: ${xhr.statusText}`));
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new Error('Network error during S3 direct upload'));
+    };
+
+    xhr.onabort = () => {
+      reject(new Error('Upload aborted'));
+    };
+
+    xhr.send(file);
+  });
+}
+
+export async function completeUpload(
+  uploadId: string,
+  metadata: {
+    etag?: string;
+    width?: number;
+    height?: number;
+    duration_seconds?: number;
+    caption?: string;
+    tags?: string[];
+  }
+): Promise<MediaItem> {
+  const res = await fetch(`${API_BASE}/uploads/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      upload_id: uploadId,
+      ...metadata,
+    }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Failed to complete upload' }));
+    throw new Error(err.error || 'Complete upload failed');
+  }
+
+  return res.json();
+}
+
+/**
+ * Direct multipart upload through backend S3 proxy (guarantees upload even if browser S3 CORS is restricted)
+ */
+export function uploadDirect(
+  file: File,
+  metadata: {
+    caption?: string;
+    tags?: string[];
+    folder_path?: string;
+  },
+  onProgress: (pct: number) => void
+): Promise<MediaItem> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const formData = new FormData();
+    formData.append('file', file);
+    if (metadata.caption) {
+      formData.append('caption', metadata.caption);
+    }
+    if (metadata.tags && metadata.tags.length > 0) {
+      formData.append('tags', metadata.tags.join(','));
+    }
+    if (metadata.folder_path) {
+      formData.append('folder_path', metadata.folder_path);
+    }
+
+    xhr.open('POST', `${API_BASE}/uploads/direct`, true);
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) {
+        const percent = Math.round((event.loaded / event.total) * 100);
+        onProgress(percent);
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const item = JSON.parse(xhr.responseText) as MediaItem;
+          resolve(item);
+        } catch {
+          reject(new Error('Invalid JSON response from server'));
+        }
+      } else {
+        try {
+          const err = JSON.parse(xhr.responseText);
+          reject(new Error(err.error || `Upload failed with status ${xhr.status}`));
+        } catch {
+          reject(new Error(`Upload failed with status ${xhr.status}`));
+        }
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new Error('Network error during upload'));
+    };
+
+    xhr.onabort = () => {
+      reject(new Error('Upload aborted'));
+    };
+
+    xhr.send(formData);
+  });
+}
+
+// Helpers
+export function formatBytes(bytes: number): string {
+  if (bytes === 0) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
+}
+
+export function formatDuration(seconds?: number | null): string {
+  if (!seconds || seconds <= 0) return '';
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+}
+
+export function formatDate(dateStr: string): string {
+  try {
+    const d = new Date(dateStr);
+    return d.toLocaleDateString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  } catch {
+    return dateStr;
+  }
+}
