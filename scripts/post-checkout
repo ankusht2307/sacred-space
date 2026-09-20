@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+
+# post-checkout hook for Wormhole
+# Automatically switches AWS_S3_BUCKET in .env based on current branch
+# $3 is 1 if it's a branch checkout, 0 if it was a file checkout
+
+if [ "$3" = "1" ]; then
+    BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
+    REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"
+    ENV_FILE="${REPO_ROOT}/.env"
+
+    if [ -f "$ENV_FILE" ]; then
+        if [ "$BRANCH" = "main" ]; then
+            TARGET_BUCKET="wormhole-vault"
+        else
+            TARGET_BUCKET="wormhole-vault-dev"
+        fi
+
+        CURRENT_BUCKET=$(grep "^AWS_S3_BUCKET=" "$ENV_FILE" | head -n 1 | cut -d '=' -f2)
+
+        if [ "$CURRENT_BUCKET" != "$TARGET_BUCKET" ]; then
+            sed -i.bak "s|^AWS_S3_BUCKET=.*|AWS_S3_BUCKET=${TARGET_BUCKET}|" "$ENV_FILE" && rm -f "${ENV_FILE}.bak"
+            echo ""
+            echo "⚡ [Wormhole S3 Auto-Switch]"
+            echo "   ➜ Branch: '$BRANCH'"
+            echo "   ➜ Automatically updated AWS_S3_BUCKET to '$TARGET_BUCKET' in .env"
+            echo "   ⚠️  Note: If the backend server is running, restart it to load the new bucket configuration."
+            echo ""
+        else
+            echo "ℹ️  [Wormhole S3] Branch '$BRANCH' matches active bucket '$TARGET_BUCKET'."
+        fi
+    fi
+fi

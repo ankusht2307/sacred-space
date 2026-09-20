@@ -104,40 +104,51 @@ Wormhole enforces strict data isolation between environments:
 
 ## 🚀 Quick Start Guide
 
-### 1. Clone & Configure Environment
+Wormhole includes automated onboarding harnesses that set up dependencies, install Git hooks, and launch all services with a single command.
 
-Clone the repository and copy the environment configuration template:
+### 1. One-Step Development Harness Setup
+
+After cloning the repository, simply run the setup harness:
 
 ```bash
 git clone https://github.com/ankusht2307/wormhole.git
 cd wormhole
-cp .env.example .env
+
+# Run setup harness:
+./create-harness
 ```
 
-Edit `.env` with your AWS credentials and target bucket (`wormhole-vault-dev` for develop, `wormhole-vault` for main):
+**What `./create-harness` does automatically:**
+- 🔍 **Toolchain Verification**: Validates Git, Rust (`cargo`), Node.js (`npm`), and Docker.
+- ⚓ **Automated Git Hook Installation**: Installs `.git/hooks/post-checkout` so switching between `main` and `develop` automatically switches `AWS_S3_BUCKET` in `.env`.
+- ⚙️ **Environment Setup**: Initializes `.env` tailored to your active branch (`wormhole-vault-dev` on develop, `wormhole-vault` on main).
+- 🦀 **Rust Crates**: Verifies and compiles backend dependencies.
+- 📦 **Frontend Packages**: Runs `npm install` inside `web/`.
 
-```env
-# Database Configuration (PostgreSQL in Docker)
-DATABASE_URL=postgres://wormhole:wormhole@localhost:5433/wormhole
+---
 
-# Server Configuration
-PORT=4000
-HOST=0.0.0.0
-RUST_LOG=info,backend=debug,tower_http=info
+### 2. Start All Services & Servers
 
-# AWS S3 Configuration
-AWS_REGION=ap-south-1
-AWS_ACCESS_KEY_ID=your-aws-access-key-id
-AWS_SECRET_ACCESS_KEY=your-aws-secret-access-key
-# Use wormhole-vault-dev on develop, or wormhole-vault on main:
-AWS_S3_BUCKET=wormhole-vault-dev
+Launch PostgreSQL (via Docker) and both dev servers (Axum + Vite) with a single command:
 
-# Presigned URL Lifespans (in seconds)
-PRESIGNED_UPLOAD_EXPIRY_SECS=900
-PRESIGNED_DOWNLOAD_EXPIRY_SECS=3600
+```bash
+./run-all
 ```
 
-### 2. Start PostgreSQL Database
+**What `./run-all` does automatically:**
+- ✅ **Sanity Checks**: Verifies `.env`, toolchains, and `node_modules`. If anything is missing, it provides clear, actionable instructions.
+- 🐳 **Docker Daemon & PostgreSQL Check**: Checks if Docker is running (warns with a helpful message if Docker is closed), spins up PostgreSQL in Docker, and waits for health checks.
+- ⚡ **Branch & S3 Sync**: Ensures the S3 bucket in `.env` matches your active Git branch.
+- 🚀 **Launches Services**:
+  - **Frontend UI**: [http://localhost:5173](http://localhost:5173)
+  - **Backend API**: [http://localhost:4000](http://localhost:4000)
+- 🛑 **Graceful Shutdown**: Press `Ctrl+C` at any time to cleanly stop all server processes.
+
+---
+
+### Manual Setup (Alternative)
+If you prefer running steps manually:
+
 
 Launch PostgreSQL using Docker Compose:
 
