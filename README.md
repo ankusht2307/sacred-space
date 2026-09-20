@@ -86,6 +86,22 @@ Before running Wormhole, ensure you have installed:
 
 ---
 
+## 🌿 Branching Strategy & Environment Separation
+
+Wormhole enforces strict data isolation between environments:
+
+| Branch | Environment | AWS S3 Bucket (ap-south-1) | Purpose |
+| :--- | :--- | :--- | :--- |
+| **`main`** | **Production** | `wormhole-vault` | Production code and live user data. Never used for test uploads. |
+| **`develop`** | **Development** | `wormhole-vault-dev` | Active development, feature integration, and testing. |
+
+### Development & Promotion Lifecycle
+1. **Feature Branching**: Branch off `develop` for new features (`git checkout -b feature/<name> develop`).
+2. **Develop Testing**: Merge completed features into `develop` and test against the dedicated `wormhole-vault-dev` bucket.
+3. **Promote to Production**: Once verified and approved on `develop`, merge `develop` into `main`.
+
+---
+
 ## 🚀 Quick Start Guide
 
 ### 1. Clone & Configure Environment
@@ -98,7 +114,7 @@ cd wormhole
 cp .env.example .env
 ```
 
-Edit `.env` with your AWS credentials and database details:
+Edit `.env` with your AWS credentials and target bucket (`wormhole-vault-dev` for develop, `wormhole-vault` for main):
 
 ```env
 # Database Configuration (PostgreSQL in Docker)
@@ -113,7 +129,8 @@ RUST_LOG=info,backend=debug,tower_http=info
 AWS_REGION=ap-south-1
 AWS_ACCESS_KEY_ID=your-aws-access-key-id
 AWS_SECRET_ACCESS_KEY=your-aws-secret-access-key
-AWS_S3_BUCKET=wormhole-vault
+# Use wormhole-vault-dev on develop, or wormhole-vault on main:
+AWS_S3_BUCKET=wormhole-vault-dev
 
 # Presigned URL Lifespans (in seconds)
 PRESIGNED_UPLOAD_EXPIRY_SECS=900
