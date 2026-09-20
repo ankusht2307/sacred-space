@@ -37,4 +37,38 @@ describe('UploadModal Component & Hook Regression Tests', () => {
     fireEvent.click(cancelBtn);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('should handle large batches (300 files) without creating ObjectURLs and maintain virtualized queue', () => {
+    const createObjectURLSpy = vi.spyOn(URL, 'createObjectURL');
+    const { container } = render(
+      <UploadModal isOpen={true} onClose={vi.fn()} onUploadSuccess={vi.fn()} />
+    );
+
+    // Generate 300 mock DSLR JPEG files
+    const mockFiles = Array.from({ length: 300 }, (_, i) => {
+      const file = new File(['fake-jpg-content'], `_L8A${3000 + i}.JPG`, { type: 'image/jpeg' });
+      return file;
+    });
+
+    // Find the file input
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(fileInput).toBeDefined();
+
+    fireEvent.change(fileInput, { target: { files: mockFiles } });
+
+    // Verify 0 ObjectURLs created for queue items (Zero memory leak / Zero main thread decode freeze)
+    expect(createObjectURLSpy).not.toHaveBeenCalled();
+
+    // Verify the summary bar indicates 300 files selected
+    expect(screen.getByText(/300 files selected/i)).toBeDefined();
+
+    // Verify the primary action button confirms 300 files to Vault
+    expect(screen.getByRole('button', { name: /Upload 300 Files to Vault/i })).toBeDefined();
+
+    // Verify virtual scroll container rendered
+    const virtualScroll = container.querySelector('.queue-virtual-scroll');
+    expect(virtualScroll).not.toBeNull();
+
+    createObjectURLSpy.mockRestore();
+  });
 });
