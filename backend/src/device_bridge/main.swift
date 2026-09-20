@@ -41,14 +41,21 @@ struct DownloadResultOutput: Codable {
     let error: String?
 }
 
+struct QueuedDownload {
+    let name: String
+    let destPath: String
+}
+
 // MARK: - JSON Output Helper
 func printJSON<T: Encodable>(_ object: T) {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted]
     if let data = try? encoder.encode(object), let jsonString = String(data: data, encoding: .utf8) {
         print(jsonString)
+        fflush(stdout)
     } else {
         print("{\"error\": \"Failed to encode output JSON\"}")
+        fflush(stdout)
     }
 }
 
@@ -57,6 +64,7 @@ class WormholeDeviceBridge: NSObject, ICDeviceBrowserDelegate, ICDeviceDelegate,
     let command: String
     let targetFileName: String?
     let targetDestPath: String?
+    let defaultDestDir: String?
 
     var browser: ICDeviceBrowser?
     var camera: ICCameraDevice?
@@ -66,10 +74,17 @@ class WormholeDeviceBridge: NSObject, ICDeviceBrowserDelegate, ICDeviceDelegate,
     var downloadCompleted = false
     var downloadedFileError: Error?
 
-    init(command: String, targetFileName: String? = nil, targetDestPath: String? = nil) {
+    // Worker Mode State
+    var mediaFilesByName: [String: ICCameraFile] = [:]
+    var downloadQueue: [QueuedDownload] = []
+    var isDownloading = false
+    var currentDownload: QueuedDownload?
+
+    init(command: String, targetFileName: String? = nil, targetDestPath: String? = nil, defaultDestDir: String? = nil) {
         self.command = command
         self.targetFileName = targetFileName
         self.targetDestPath = targetDestPath
+        self.defaultDestDir = defaultDestDir
         super.init()
     }
 
@@ -93,12 +108,14 @@ class WormholeDeviceBridge: NSObject, ICDeviceBrowserDelegate, ICDeviceDelegate,
             timeoutSeconds = 40.0
         case "download":
             timeoutSeconds = 180.0
+        case "worker":
+            timeoutSeconds = 60.0
         default:
             timeoutSeconds = 15.0
         }
 
         let deadline = Date(timeIntervalSinceNow: timeoutSeconds)
-        while !isDone && Date() < deadline {
+        while !isDone {
             if camera == nil, let devices = browser.devices {
                 for device in devices {
                     if let cam = device as? ICCameraDevice {
@@ -109,7 +126,18 @@ class WormholeDeviceBridge: NSObject, ICDeviceBrowserDelegate, ICDeviceDelegate,
                     }
                 }
             }
-            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.15))
+
+            if command == "worker" {
+                if camera == nil && Date() >= deadline {
+                    handleTimeout()
+                    break
+                }
+            } else if Date() >= deadline {
+                handleTimeout()
+                break
+            }
+
+            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.1))
         }
 
         if !isDone {
@@ -175,14 +203,39 @@ class WormholeDeviceBridge: NSObject, ICDeviceBrowserDelegate, ICDeviceDelegate,
     func deviceBrowser(_ browser: ICDeviceBrowser, didRemove device: ICDevice, moreGoing: Bool) {
         if device == camera {
             camera = nil
+            if command == "worker" {
+                let discPayload: [String: Any] = [
+                    "event": "disconnected",
+                    "error": "iPhone was disconnected from USB"
+                ]
+                if let d = try? JSONSerialization.data(withJSONObject: discPayload),
+                   let s = String(data: d, encoding: .utf8) {
+                    print(s)
+                    fflush(stdout)
+                }
+            }
             finish()
+            exit(0)
         }
     }
 
     // MARK: - ICDeviceDelegate
     func didRemove(_ device: ICDevice) {
         if device == camera {
+            camera = nil
+            if command == "worker" {
+                let discPayload: [String: Any] = [
+                    "event": "disconnected",
+                    "error": "iPhone was disconnected from USB"
+                ]
+                if let d = try? JSONSerialization.data(withJSONObject: discPayload),
+                   let s = String(data: d, encoding: .utf8) {
+                    print(s)
+                    fflush(stdout)
+                }
+            }
             finish()
+            exit(0)
         }
     }
 
@@ -258,15 +311,22 @@ class WormholeDeviceBridge: NSObject, ICDeviceBrowserDelegate, ICDeviceDelegate,
             exit(0)
         } else if command == "download" {
             startDownload(camera: camera)
+        } else if command == "worker" {
+            startWorker(camera: camera)
         }
     }
 
     func cameraDevice(_ camera: ICCameraDevice, didAdd items: [ICCameraItem]) {
         if command == "download" && !downloadCompleted {
-            // Check if target file has appeared
             if let targetName = targetFileName,
                let file = (camera.mediaFiles ?? []).first(where: { ($0 as? ICCameraFile)?.name == targetName }) as? ICCameraFile {
                 executeDownload(camera: camera, file: file)
+            }
+        } else if command == "worker" {
+            for item in items {
+                if let file = item as? ICCameraFile, let name = file.name {
+                    mediaFilesByName[name] = file
+                }
             }
         }
     }
@@ -317,7 +377,7 @@ class WormholeDeviceBridge: NSObject, ICDeviceBrowserDelegate, ICDeviceDelegate,
         printJSON(output)
     }
 
-    // MARK: - Download Execution
+    // MARK: - Legacy Single File Download Execution
     func startDownload(camera: ICCameraDevice) {
         guard let targetName = targetFileName else {
             printJSON(DownloadResultOutput(success: false, name: "", path: nil, sizeBytes: nil, error: "Missing --name argument"))
@@ -388,19 +448,172 @@ class WormholeDeviceBridge: NSObject, ICDeviceBrowserDelegate, ICDeviceDelegate,
             exit(0)
         }
     }
+
+    // MARK: - High-Performance Persistent Worker Mode
+    func startWorker(camera: ICCameraDevice) {
+        mediaFilesByName.removeAll()
+        for item in camera.mediaFiles ?? [] {
+            if let file = item as? ICCameraFile, let name = file.name {
+                mediaFilesByName[name] = file
+            }
+        }
+
+        let readyPayload: [String: Any] = [
+            "event": "ready",
+            "deviceName": camera.name ?? "iPhone",
+            "totalFiles": mediaFilesByName.count
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: readyPayload),
+           let str = String(data: data, encoding: .utf8) {
+            print(str)
+            fflush(stdout)
+        }
+
+        startStdinListener()
+    }
+
+    func startStdinListener() {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            while let line = readLine() {
+                guard let self = self, !self.isDone else { break }
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty { continue }
+
+                if trimmed == "exit" || trimmed == "quit" {
+                    DispatchQueue.main.async {
+                        self.finish()
+                        exit(0)
+                    }
+                    break
+                }
+
+                if let data = trimmed.data(using: .utf8),
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let cmd = json["cmd"] as? String {
+                    if cmd == "download", let name = json["name"] as? String {
+                        let dest = (json["dest"] as? String) ?? (self.defaultDestDir != nil ? "\(self.defaultDestDir!)/\(name)" : name)
+                        DispatchQueue.main.async {
+                            self.enqueueDownload(name: name, destPath: dest)
+                        }
+                    } else if cmd == "cancel" {
+                        DispatchQueue.main.async {
+                            self.downloadQueue.removeAll()
+                            self.finish()
+                            exit(0)
+                        }
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    func enqueueDownload(name: String, destPath: String) {
+        downloadQueue.append(QueuedDownload(name: name, destPath: destPath))
+        processNextDownload()
+    }
+
+    func processNextDownload() {
+        guard !isDownloading, !downloadQueue.isEmpty, let cam = camera else { return }
+        let req = downloadQueue.removeFirst()
+
+        guard let file = mediaFilesByName[req.name] else {
+            let errPayload: [String: Any] = [
+                "event": "download_completed",
+                "success": false,
+                "name": req.name,
+                "path": req.destPath,
+                "sizeBytes": 0,
+                "error": "File '\(req.name)' not found in iPhone media catalog"
+            ]
+            if let d = try? JSONSerialization.data(withJSONObject: errPayload),
+               let s = String(data: d, encoding: .utf8) {
+                print(s)
+                fflush(stdout)
+            }
+            processNextDownload()
+            return
+        }
+
+        isDownloading = true
+        currentDownload = req
+
+        let destURL = URL(fileURLWithPath: req.destPath)
+        let dirURL = destURL.deletingLastPathComponent()
+        let filename = destURL.lastPathComponent
+
+        try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true, attributes: nil)
+
+        let options: [ICDownloadOption: Any] = [
+            .downloadsDirectoryURL: dirURL,
+            .saveAsFilename: filename,
+            .overwrite: true
+        ]
+
+        cam.requestDownloadFile(
+            file,
+            options: options,
+            downloadDelegate: self,
+            didDownloadSelector: #selector(didDownloadFileInWorker(_:error:options:contextInfo:)),
+            contextInfo: nil
+        )
+    }
+
+    @objc func didDownloadFileInWorker(_ file: ICCameraFile, error: Error?, options: [String: Any], contextInfo: UnsafeMutableRawPointer?) {
+        isDownloading = false
+        let req = currentDownload
+        currentDownload = nil
+
+        let targetPath = req?.destPath ?? targetDestPath ?? ""
+        let name = req?.name ?? file.name ?? ""
+
+        if let err = error {
+            let errPayload: [String: Any] = [
+                "event": "download_completed",
+                "success": false,
+                "name": name,
+                "path": targetPath,
+                "sizeBytes": 0,
+                "error": err.localizedDescription
+            ]
+            if let d = try? JSONSerialization.data(withJSONObject: errPayload),
+               let s = String(data: d, encoding: .utf8) {
+                print(s)
+                fflush(stdout)
+            }
+        } else {
+            let actualSize = (try? FileManager.default.attributesOfItem(atPath: targetPath)[.size] as? Int64) ?? file.fileSize
+            let successPayload: [String: Any] = [
+                "event": "download_completed",
+                "success": true,
+                "name": name,
+                "path": targetPath,
+                "sizeBytes": actualSize,
+                "error": NSNull()
+            ]
+            if let d = try? JSONSerialization.data(withJSONObject: successPayload),
+               let s = String(data: d, encoding: .utf8) {
+                print(s)
+                fflush(stdout)
+            }
+        }
+
+        processNextDownload()
+    }
 }
 
 // MARK: - CLI Entry Point
 let args = CommandLine.arguments
 
 guard args.count >= 2 else {
-    print("Usage: wormhole-device-bridge <status|catalog|download> [--name <filename>] [--dest <destPath>]")
+    print("Usage: wormhole-device-bridge <status|catalog|download|worker> [--name <filename>] [--dest <destPath>] [--dest-dir <destDir>]")
     exit(1)
 }
 
 let command = args[1]
 var nameArg: String?
 var destArg: String?
+var destDirArg: String?
 
 var idx = 2
 while idx < args.count {
@@ -410,10 +623,18 @@ while idx < args.count {
     } else if args[idx] == "--dest" && idx + 1 < args.count {
         destArg = args[idx + 1]
         idx += 2
+    } else if args[idx] == "--dest-dir" && idx + 1 < args.count {
+        destDirArg = args[idx + 1]
+        idx += 2
     } else {
         idx += 1
     }
 }
 
-let bridge = WormholeDeviceBridge(command: command, targetFileName: nameArg, targetDestPath: destArg)
+let bridge = WormholeDeviceBridge(
+    command: command,
+    targetFileName: nameArg,
+    targetDestPath: destArg,
+    defaultDestDir: destDirArg
+)
 bridge.run()

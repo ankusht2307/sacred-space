@@ -496,6 +496,33 @@ export async function fetchDeviceSyncProgress(): Promise<DeviceSyncProgress> {
   return res.json();
 }
 
+export async function pauseDeviceSync(): Promise<{ status: string; message?: string }> {
+  const res = await fetch(`${API_BASE}/device/sync/pause`, { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Failed to pause device sync' }));
+    throw new Error(err.error || 'Failed to pause device sync');
+  }
+  return res.json();
+}
+
+export async function resumeDeviceSync(): Promise<{ status: string; message?: string }> {
+  const res = await fetch(`${API_BASE}/device/sync/resume`, { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Failed to resume device sync' }));
+    throw new Error(err.error || 'Failed to resume device sync');
+  }
+  return res.json();
+}
+
+export async function cancelDeviceSync(): Promise<{ status: string; message?: string }> {
+  const res = await fetch(`${API_BASE}/device/sync/cancel`, { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Failed to cancel device sync' }));
+    throw new Error(err.error || 'Failed to cancel device sync');
+  }
+  return res.json();
+}
+
 // Helpers
 export function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 B';

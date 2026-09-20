@@ -120,6 +120,8 @@ export interface DeviceSyncRequest {
 
 export interface DeviceSyncProgress {
   is_syncing: boolean;
+  is_paused?: boolean;
+  is_cancelled?: boolean;
   device_name?: string | null;
   current_file?: string | null;
   current_index: number;

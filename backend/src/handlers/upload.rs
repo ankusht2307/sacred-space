@@ -19,6 +19,8 @@ pub struct AppState {
     pub s3: Arc<S3Storage>,
     pub config: Arc<Config>,
     pub sync_progress: Arc<tokio::sync::RwLock<crate::models::DeviceSyncProgress>>,
+    pub sync_cancel_flag: Arc<std::sync::atomic::AtomicBool>,
+    pub sync_pause_flag: Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub fn sanitize_filename(name: &str) -> String {

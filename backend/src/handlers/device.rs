@@ -1,8 +1,8 @@
 use crate::error::AppError;
 use crate::handlers::upload::{normalize_folder_path, sanitize_filename, AppState};
 use crate::models::{
-    detect_media_type, DeviceCatalogRawOutput, DeviceCatalogResponse, DeviceStatusResponse,
-    DeviceSyncProgress, DeviceSyncRequest,
+    detect_media_type, DeviceCatalogRawOutput, DeviceCatalogResponse, DeviceMediaFile,
+    DeviceStatusResponse, DeviceSyncProgress, DeviceSyncRequest,
 };
 use axum::{extract::State, http::StatusCode, Json};
 use serde_json::json;
@@ -148,6 +148,121 @@ pub async fn get_sync_status(
     Ok(Json(progress))
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "event")]
+enum BridgeWorkerEvent {
+    #[serde(rename = "ready")]
+    Ready {
+        #[serde(rename = "deviceName")]
+        _device_name: Option<String>,
+        #[serde(rename = "totalFiles")]
+        _total_files: Option<usize>,
+    },
+    #[serde(rename = "download_completed")]
+    DownloadCompleted {
+        success: bool,
+        name: String,
+        path: Option<String>,
+        #[serde(rename = "sizeBytes")]
+        _size_bytes: Option<i64>,
+        error: Option<String>,
+    },
+    #[serde(rename = "disconnected")]
+    Disconnected {
+        error: Option<String>,
+    },
+}
+
+async fn cleanup_staging(dir: &Path) {
+    if let Ok(mut entries) = tokio::fs::read_dir(dir).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let _ = tokio::fs::remove_file(entry.path()).await;
+        }
+    }
+}
+
+async fn process_upload_and_index(
+    state: AppState,
+    local_path: PathBuf,
+    filename: String,
+    file_meta: DeviceMediaFile,
+    effective_folder: String,
+    device_name: String,
+) -> Result<(String, u64, String), (String, String)> {
+    // 1. Read bytes from local staging path
+    let file_bytes = match tokio::fs::read(&local_path).await {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&local_path).await;
+            return Err((filename, format!("Could not read staged file: {}", e)));
+        }
+    };
+
+    let actual_size = file_bytes.len() as i64;
+    let mime_type = mime_guess::from_path(&filename)
+        .first_or_octet_stream()
+        .to_string();
+    let media_type = detect_media_type(&mime_type, &filename);
+
+    // 2. Upload directly to AWS S3
+    let media_id = Uuid::new_v4();
+    let sanitized_name = sanitize_filename(&filename);
+    let s3_key = if effective_folder == "/" {
+        format!("media/{}/{}", media_id, sanitized_name)
+    } else {
+        format!("{}/{}/{}", effective_folder, media_id, sanitized_name)
+    };
+
+    let upload_result = state
+        .s3
+        .upload_file(&s3_key, &mime_type, file_bytes)
+        .await;
+
+    // 3. Remove temporary staging file immediately to ensure bounded disk usage
+    let _ = tokio::fs::remove_file(&local_path).await;
+
+    let etag = match upload_result {
+        Ok(e) => e,
+        Err(e) => {
+            return Err((filename, format!("S3 upload failed: {}", e)));
+        }
+    };
+
+    // 4. Save metadata to Postgres media_items
+    let db_insert = sqlx::query!(
+        r#"
+        INSERT INTO media_items (
+            id, filename, s3_key, s3_bucket, mime_type, size_bytes, etag,
+            media_type, width, height, duration_seconds, caption, tags,
+            is_favorite, upload_status, folder_path
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false, 'completed', $14)
+        ON CONFLICT (id) DO UPDATE SET upload_status = 'completed'
+        "#,
+        media_id,
+        filename,
+        s3_key,
+        state.s3.bucket,
+        mime_type,
+        actual_size,
+        Some(etag),
+        media_type,
+        if file_meta.width > 0 { Some(file_meta.width) } else { None },
+        if file_meta.height > 0 { Some(file_meta.height) } else { None },
+        file_meta.duration_seconds.map(|d| d as f32),
+        Some(format!("Imported from {}", device_name)),
+        &vec!["iphone".to_string()] as &[String],
+        effective_folder,
+    )
+    .execute(&state.db)
+    .await;
+
+    match db_insert {
+        Ok(_) => Ok((filename, actual_size as u64, s3_key)),
+        Err(e) => Err((filename, format!("DB insert failed: {}", e))),
+    }
+}
+
 /// POST /api/device/sync
 pub async fn start_device_sync(
     State(state): State<AppState>,
@@ -251,11 +366,16 @@ pub async fn start_device_sync(
     let total_count = target_files.len();
     let total_bytes: u64 = target_files.iter().map(|f| f.size_bytes.max(0) as u64).sum();
 
-    // Reset progress state
+    // Reset progress state & control flags
+    state.sync_cancel_flag.store(false, std::sync::atomic::Ordering::SeqCst);
+    state.sync_pause_flag.store(false, std::sync::atomic::Ordering::SeqCst);
+
     {
         let mut progress = state.sync_progress.write().await;
         *progress = DeviceSyncProgress {
             is_syncing: true,
+            is_paused: false,
+            is_cancelled: false,
             device_name: Some(raw_catalog.device_name.clone()),
             current_file: None,
             current_index: 0,
@@ -268,167 +388,289 @@ pub async fn start_device_sync(
         };
     }
 
-    // Spawn async background worker to stream files directly to S3
+    // Spawn async background worker to stream files directly to S3 via persistent Swift worker
     let state_worker = state.clone();
     let device_name = raw_catalog.device_name;
 
     tokio::spawn(async move {
-        info!("📱 Starting direct iPhone sync: {} files ({} MB) to S3 Vault...",
+        info!(
+            "📱 Starting high-speed pipelined iPhone sync: {} files ({} MB) to S3 Vault...",
             total_count,
             total_bytes / (1024 * 1024)
         );
 
-        let staging_dir = Path::new(".wormhole_staging");
+        let staging_dir = PathBuf::from(".wormhole_staging");
         if !staging_dir.exists() {
-            let _ = std::fs::create_dir_all(staging_dir);
+            let _ = tokio::fs::create_dir_all(&staging_dir).await;
         }
 
-        let mut completed_files = 0;
-        let mut bytes_transferred_so_far: u64 = 0;
+        // Clean any leftover files in staging directory from prior interrupted runs
+        cleanup_staging(&staging_dir).await;
 
-        for (idx, file_meta) in target_files.into_iter().enumerate() {
-            let file_index = idx + 1;
-            let filename = file_meta.name.clone();
-
-            // Determine target folder
-            let effective_folder = if auto_year_month {
-                normalize_folder_path(Some(&format!("{}/{}/{}", base_folder, file_meta.year, file_meta.month)))
-            } else {
-                normalize_folder_path(Some(&base_folder))
-            };
-
-            // Update progress
-            {
+        // Spawn persistent Swift bridge worker
+        let mut child = match tokio::process::Command::new(&bridge_path)
+            .arg("worker")
+            .arg("--dest-dir")
+            .arg(".wormhole_staging")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                error!("❌ Failed to spawn wormhole-device-bridge worker: {}", e);
                 let mut p = state_worker.sync_progress.write().await;
-                p.current_file = Some(filename.clone());
-                p.current_index = file_index;
-                p.current_folder = Some(effective_folder.clone());
-                p.status = format!("Transferring [{}/{}] '{}' to S3...", file_index, total_count, filename);
+                p.is_syncing = false;
+                p.status = format!("Failed to spawn device bridge: {}", e);
+                p.error = Some(e.to_string());
+                return;
             }
+        };
 
-            let local_staged_path = staging_dir.join(&filename);
-            let bridge = bridge_path.clone();
-            let fname_for_dl = filename.clone();
-            let dest_for_dl = local_staged_path.to_string_lossy().to_string();
-
-            // 1. Download file from iPhone to staging buffer
-            let dl_res = tokio::task::spawn_blocking(move || {
-                Command::new(&bridge)
-                    .arg("download")
-                    .arg("--name")
-                    .arg(&fname_for_dl)
-                    .arg("--dest")
-                    .arg(&dest_for_dl)
-                    .output()
-            })
-            .await;
-
-            let download_success = match dl_res {
-                Ok(Ok(output)) => {
-                    let out_str = String::from_utf8_lossy(&output.stdout);
-                    out_str.contains("\"success\" : true") || local_staged_path.exists()
-                }
-                _ => false,
-            };
-
-            if !download_success || !local_staged_path.exists() {
-                warn!("⚠️ Failed to download '{}' from iPhone, skipping to next file.", filename);
-                continue;
-            }
-
-            // 2. Read bytes from local staging path
-            let file_bytes = match tokio::fs::read(&local_staged_path).await {
-                Ok(b) => b,
-                Err(e) => {
-                    warn!("⚠️ Could not read staged file '{}': {}", filename, e);
-                    let _ = tokio::fs::remove_file(&local_staged_path).await;
-                    continue;
-                }
-            };
-
-            let actual_size = file_bytes.len() as i64;
-            let mime_type = mime_guess::from_path(&filename)
-                .first_or_octet_stream()
-                .to_string();
-            let media_type = detect_media_type(&mime_type, &filename);
-
-            // 3. Upload directly to AWS S3
-            let media_id = Uuid::new_v4();
-            let sanitized_name = sanitize_filename(&filename);
-            let s3_key = if effective_folder == "/" {
-                format!("media/{}/{}", media_id, sanitized_name)
-            } else {
-                format!("{}/{}/{}", effective_folder, media_id, sanitized_name)
-            };
-
-            let upload_result = state_worker
-                .s3
-                .upload_file(&s3_key, &mime_type, file_bytes)
-                .await;
-
-            // Remove temporary staging file immediately
-            let _ = tokio::fs::remove_file(&local_staged_path).await;
-
-            let etag = match upload_result {
-                Ok(e) => e,
-                Err(e) => {
-                    error!("❌ S3 upload failed for '{}': {}", filename, e);
-                    continue;
-                }
-            };
-
-            // 4. Save metadata to Postgres media_items
-            let db_insert = sqlx::query!(
-                r#"
-                INSERT INTO media_items (
-                    id, filename, s3_key, s3_bucket, mime_type, size_bytes, etag,
-                    media_type, width, height, duration_seconds, caption, tags,
-                    is_favorite, upload_status, folder_path
-                )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false, 'completed', $14)
-                ON CONFLICT (id) DO UPDATE SET upload_status = 'completed'
-                "#,
-                media_id,
-                filename,
-                s3_key,
-                state_worker.s3.bucket,
-                mime_type,
-                actual_size,
-                Some(etag),
-                media_type,
-                if file_meta.width > 0 { Some(file_meta.width) } else { None },
-                if file_meta.height > 0 { Some(file_meta.height) } else { None },
-                file_meta.duration_seconds.map(|d| d as f32),
-                Some(format!("Imported from {}", device_name)),
-                &vec!["iphone".to_string()] as &[String],
-                effective_folder,
-            )
-            .execute(&state_worker.db)
-            .await;
-
-            if let Err(e) = db_insert {
-                error!("❌ Failed to insert DB record for '{}': {}", filename, e);
-            } else {
-                completed_files += 1;
-                bytes_transferred_so_far += actual_size as u64;
-                info!("✅ Synced iPhone photo to S3: '{}' -> s3://{}/{}", filename, state_worker.s3.bucket, s3_key);
-            }
-
-            // Update running bytes
-            {
+        let mut stdin = match child.stdin.take() {
+            Some(s) => s,
+            None => {
+                error!("❌ Failed to capture stdin from bridge child process");
                 let mut p = state_worker.sync_progress.write().await;
-                p.bytes_synced = bytes_transferred_so_far;
+                p.is_syncing = false;
+                p.status = "Failed to open device bridge stdin".to_string();
+                return;
             }
-        }
+        };
 
-        // Mark completion
+        let stdout = match child.stdout.take() {
+            Some(s) => s,
+            None => {
+                error!("❌ Failed to capture stdout from bridge child process");
+                let mut p = state_worker.sync_progress.write().await;
+                p.is_syncing = false;
+                p.status = "Failed to open device bridge stdout".to_string();
+                return;
+            }
+        };
+
+        use tokio::io::AsyncBufReadExt;
+        use tokio::io::AsyncWriteExt;
+        use tokio::io::BufReader;
+
+        let mut lines = BufReader::new(stdout).lines();
+
+        // 1. Wait for {"event": "ready"}
         {
             let mut p = state_worker.sync_progress.write().await;
-            p.is_syncing = false;
-            p.current_file = None;
-            p.status = format!("Sync Complete! {} photos safely uploaded to S3 Vault.", completed_files);
+            p.status = "Connecting to iPhone ImageCaptureCore session...".to_string();
         }
 
+        let ready_timeout = tokio::time::Duration::from_secs(35);
+        let ready_result = tokio::time::timeout(ready_timeout, async {
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Ok(BridgeWorkerEvent::Ready { .. }) = serde_json::from_str::<BridgeWorkerEvent>(&line) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+
+        match ready_result {
+            Ok(true) => {
+                info!("⚡ Bridge worker ready! Beginning pipelined concurrent sync...");
+            }
+            Ok(false) => {
+                error!("❌ Bridge worker closed before emitting 'ready' event.");
+                let _ = child.kill().await;
+                let mut p = state_worker.sync_progress.write().await;
+                p.is_syncing = false;
+                p.status = "Failed to initialize ImageCaptureCore worker.".to_string();
+                return;
+            }
+            Err(_) => {
+                error!("❌ Timeout waiting for Bridge worker ready event.");
+                let _ = child.kill().await;
+                let mut p = state_worker.sync_progress.write().await;
+                p.is_syncing = false;
+                p.status = "Timeout waiting for iPhone camera session.".to_string();
+                return;
+            }
+        }
+
+        // Map target files by name for O(1) metadata lookup
+        let mut meta_by_name: HashMap<String, DeviceMediaFile> = HashMap::new();
+        let mut ordered_names: Vec<String> = Vec::new();
+        for file in target_files {
+            ordered_names.push(file.name.clone());
+            meta_by_name.insert(file.name.clone(), file);
+        }
+
+        const MAX_IN_FLIGHT: usize = 4;
+        let mut in_flight: usize = 0;
+        let mut next_dispatch_idx: usize = 0;
+        let mut completed_files: usize = 0;
+        let mut bytes_transferred_so_far: u64 = 0;
+        let mut upload_tasks: tokio::task::JoinSet<Result<(String, u64, String), (String, String)>> =
+            tokio::task::JoinSet::new();
+        let mut is_disconnected = false;
+
+        loop {
+            // Check cancellation request
+            if state_worker.sync_cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                info!("🛑 iPhone sync cancelled by user after {} completed files.", completed_files);
+                let _ = stdin.write_all(b"{\"cmd\": \"cancel\"}\n").await;
+                let _ = child.kill().await;
+                upload_tasks.abort_all();
+                cleanup_staging(&staging_dir).await;
+                let mut p = state_worker.sync_progress.write().await;
+                p.is_syncing = false;
+                p.is_paused = false;
+                p.is_cancelled = true;
+                p.current_file = None;
+                p.status = format!("Sync cancelled by user. {} photos uploaded to Vault.", completed_files);
+                return;
+            }
+
+            let is_paused = state_worker.sync_pause_flag.load(std::sync::atomic::Ordering::SeqCst);
+
+            // If not paused and not disconnected, dispatch downloads to fill the bounded pipeline
+            if !is_paused && !is_disconnected {
+                while in_flight < MAX_IN_FLIGHT && next_dispatch_idx < total_count {
+                    let file_name = &ordered_names[next_dispatch_idx];
+                    next_dispatch_idx += 1;
+                    in_flight += 1;
+
+                    let staged_path = staging_dir.join(file_name);
+                    let cmd_json = json!({
+                        "cmd": "download",
+                        "name": file_name,
+                        "dest": staged_path.to_string_lossy()
+                    });
+                    let mut cmd_line = cmd_json.to_string();
+                    cmd_line.push('\n');
+
+                    if let Err(e) = stdin.write_all(cmd_line.as_bytes()).await {
+                        error!("Failed to write download command to bridge stdin: {}", e);
+                        in_flight = in_flight.saturating_sub(1);
+                        break;
+                    }
+                    let _ = stdin.flush().await;
+                }
+            }
+
+            // Check if all files dispatched and all in-flight finished
+            if (next_dispatch_idx >= total_count || is_disconnected) && in_flight == 0 && upload_tasks.is_empty() {
+                break;
+            }
+
+            // Event-driven coordination
+            tokio::select! {
+                // Branch 1: An S3 upload task completed
+                Some(upload_res) = upload_tasks.join_next(), if !upload_tasks.is_empty() => {
+                    in_flight = in_flight.saturating_sub(1);
+                    match upload_res {
+                        Ok(Ok((fname, size, s3_key))) => {
+                            completed_files += 1;
+                            bytes_transferred_so_far += size;
+                            info!("✅ Synced iPhone photo to S3: '{}' -> s3://{}/{}", fname, state_worker.s3.bucket, s3_key);
+                            let mut p = state_worker.sync_progress.write().await;
+                            p.current_index = completed_files;
+                            p.bytes_synced = bytes_transferred_so_far;
+                            p.current_file = Some(fname.clone());
+                            p.status = format!("Synced [{}/{}] '{}' to S3 Vault", completed_files, total_count, fname);
+                        }
+                        Ok(Err((fname, err_msg))) => {
+                            error!("❌ S3 upload/DB insert failed for '{}': {}", fname, err_msg);
+                        }
+                        Err(join_err) => {
+                            error!("❌ Upload join task panicked or failed: {}", join_err);
+                        }
+                    }
+                }
+
+                // Branch 2: Bridge stdout emitted an event
+                line_res = lines.next_line() => {
+                    match line_res {
+                        Ok(Some(line)) => {
+                            match serde_json::from_str::<BridgeWorkerEvent>(&line) {
+                                Ok(BridgeWorkerEvent::DownloadCompleted { success, name, path, _size_bytes: _, error }) => {
+                                    if success {
+                                        let local_path = path.map(PathBuf::from).unwrap_or_else(|| staging_dir.join(&name));
+                                        if let Some(file_meta) = meta_by_name.get(&name).cloned() {
+                                            let effective_folder = if auto_year_month {
+                                                normalize_folder_path(Some(&format!("{}/{}/{}", base_folder, file_meta.year, file_meta.month)))
+                                            } else {
+                                                normalize_folder_path(Some(&base_folder))
+                                            };
+
+                                            let state_clone = state_worker.clone();
+                                            let dev_name = device_name.clone();
+                                            let fname = name.clone();
+
+                                            // Spawn concurrent upload task
+                                            upload_tasks.spawn(async move {
+                                                process_upload_and_index(
+                                                    state_clone,
+                                                    local_path,
+                                                    fname,
+                                                    file_meta,
+                                                    effective_folder,
+                                                    dev_name
+                                                ).await
+                                            });
+                                        } else {
+                                            warn!("⚠️ Metadata missing for completed download '{}'", name);
+                                            in_flight = in_flight.saturating_sub(1);
+                                        }
+                                    } else {
+                                        warn!("⚠️ Failed to download '{}' from iPhone: {:?}", name, error);
+                                        in_flight = in_flight.saturating_sub(1);
+                                    }
+                                }
+                                Ok(BridgeWorkerEvent::Disconnected { error }) => {
+                                    warn!("⚠️ iPhone disconnected during sync: {:?}", error);
+                                    is_disconnected = true;
+                                }
+                                Ok(BridgeWorkerEvent::Ready { .. }) => {
+                                    // Already handled during initialization
+                                }
+                                Err(_) => {
+                                    // Diagnostic or non-event output, ignore
+                                }
+                            }
+                        }
+                        Ok(None) => {
+                            // Child stdout closed
+                            info!("Bridge stdout closed.");
+                            break;
+                        }
+                        Err(e) => {
+                            error!("Error reading bridge stdout: {}", e);
+                            break;
+                        }
+                    }
+                }
+
+                // Branch 3: Sleep tick when paused to allow checking cancel/pause flags
+                _ = tokio::time::sleep(tokio::time::Duration::from_millis(250)), if is_paused => {
+                    // Loop continues and checks flags
+                }
+            }
+        }
+
+        // Send exit to child and clean up
+        let _ = stdin.write_all(b"{\"cmd\": \"exit\"}\n").await;
+        let _ = child.wait().await;
+        cleanup_staging(&staging_dir).await;
+
+        // Final status update
+        let mut p = state_worker.sync_progress.write().await;
+        p.is_syncing = false;
+        p.is_paused = false;
+        p.current_file = None;
+        if is_disconnected {
+            p.status = format!("Sync stopped: iPhone was disconnected. {} photos uploaded.", completed_files);
+        } else {
+            p.status = format!("Sync Complete! {} photos safely uploaded to S3 Vault.", completed_files);
+        }
         info!("🎉 iPhone gallery sync completed: {} files synced directly to S3.", completed_files);
     });
 
@@ -441,4 +683,58 @@ pub async fn start_device_sync(
             "total_bytes": total_bytes
         })),
     ))
+}
+
+/// POST /api/device/sync/pause
+pub async fn pause_device_sync(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let mut progress = state.sync_progress.write().await;
+    if !progress.is_syncing {
+        return Err(AppError::BadRequest("No active sync in progress to pause.".to_string()));
+    }
+    state.sync_pause_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    progress.is_paused = true;
+    progress.status = "Sync paused by user. Click Resume to continue.".to_string();
+    info!("⏸️ iPhone sync paused by user request.");
+    Ok(Json(json!({
+        "status": "paused",
+        "message": "iPhone sync paused."
+    })))
+}
+
+/// POST /api/device/sync/resume
+pub async fn resume_device_sync(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let mut progress = state.sync_progress.write().await;
+    if !progress.is_syncing {
+        return Err(AppError::BadRequest("No active sync in progress to resume.".to_string()));
+    }
+    state.sync_pause_flag.store(false, std::sync::atomic::Ordering::SeqCst);
+    progress.is_paused = false;
+    progress.status = "Resuming sync...".to_string();
+    info!("▶️ iPhone sync resumed by user request.");
+    Ok(Json(json!({
+        "status": "resumed",
+        "message": "iPhone sync resumed."
+    })))
+}
+
+/// POST /api/device/sync/cancel
+pub async fn cancel_device_sync(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    state.sync_cancel_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    state.sync_pause_flag.store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut progress = state.sync_progress.write().await;
+    progress.is_syncing = false;
+    progress.is_paused = false;
+    progress.is_cancelled = true;
+    progress.status = "Sync cancelled by user.".to_string();
+    info!("🛑 iPhone sync cancelled by user request.");
+    Ok(Json(json!({
+        "status": "cancelled",
+        "message": "iPhone sync cancelled."
+    })))
 }

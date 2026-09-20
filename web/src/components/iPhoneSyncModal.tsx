@@ -8,6 +8,8 @@ import {
   Image as ImageIcon,
   Loader2,
   Lock,
+  Pause,
+  Play,
   RefreshCw,
   ShieldCheck,
   Smartphone,
@@ -16,11 +18,14 @@ import {
   X,
 } from 'lucide-react';
 import {
+  cancelDeviceSync,
   fetchDeviceCatalog,
   fetchDeviceStatus,
   fetchDeviceSyncProgress,
   formatBytes,
   formatDuration,
+  pauseDeviceSync,
+  resumeDeviceSync,
   startDeviceSync,
 } from '../services/api';
 import type {
@@ -57,8 +62,12 @@ export const IPhoneSyncModal: React.FC<IPhoneSyncModalProps> = ({
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncProgress, setSyncProgress] = useState<DeviceSyncProgress | null>(null);
   const [syncFinished, setSyncFinished] = useState(false);
+  const [syncCancelled, setSyncCancelled] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [showCloseConfirm, setShowCloseConfirm] = useState(false);
+  const [showCancelConfirm, setShowCancelConfirm] = useState(false);
+  const [isPausingOrResuming, setIsPausingOrResuming] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
 
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const isMountedRef = useRef(true);
@@ -166,6 +175,8 @@ export const IPhoneSyncModal: React.FC<IPhoneSyncModalProps> = ({
           }
           if (prog.error) {
             setSyncError(prog.error);
+          } else if (prog.is_cancelled) {
+            setSyncCancelled(true);
           } else {
             setSyncFinished(true);
           }
@@ -186,6 +197,7 @@ export const IPhoneSyncModal: React.FC<IPhoneSyncModalProps> = ({
   const handleStartSync = async () => {
     setSyncError(null);
     setSyncFinished(false);
+    setSyncCancelled(false);
 
     const req: DeviceSyncRequest = {
       base_folder: baseFolder.trim() || 'iPhone',
@@ -207,20 +219,72 @@ export const IPhoneSyncModal: React.FC<IPhoneSyncModalProps> = ({
     }
   };
 
+  // Pause / Resume / Cancel handlers
+  const handlePauseSync = async () => {
+    setIsPausingOrResuming(true);
+    setSyncError(null);
+    try {
+      await pauseDeviceSync();
+      setSyncProgress((prev) => (prev ? { ...prev, is_paused: true, status: 'Sync paused by user.' } : null));
+    } catch (err: any) {
+      setSyncError(err.message || 'Failed to pause sync');
+    } finally {
+      setIsPausingOrResuming(false);
+    }
+  };
+
+  const handleResumeSync = async () => {
+    setIsPausingOrResuming(true);
+    setSyncError(null);
+    try {
+      await resumeDeviceSync();
+      setSyncProgress((prev) => (prev ? { ...prev, is_paused: false, status: 'Resuming sync...' } : null));
+    } catch (err: any) {
+      setSyncError(err.message || 'Failed to resume sync');
+    } finally {
+      setIsPausingOrResuming(false);
+    }
+  };
+
+  const handleCancelSync = async () => {
+    setShowCancelConfirm(false);
+    setIsCancelling(true);
+    setSyncError(null);
+    try {
+      await cancelDeviceSync();
+      setIsSyncing(false);
+      setSyncCancelled(true);
+      const prog = await fetchDeviceSyncProgress().catch(() => null);
+      if (prog) {
+        setSyncProgress(prog);
+      }
+    } catch (err: any) {
+      setSyncError(err.message || 'Failed to cancel sync');
+    } finally {
+      setIsCancelling(false);
+    }
+  };
+
   // Safe Close logic (prevents accidental closing during active sync or clicking backdrop)
   const handleAttemptClose = () => {
     if (isSyncing) {
       setShowCloseConfirm(true);
     } else {
-      if (syncFinished) {
+      if (syncFinished || syncCancelled) {
         onSyncComplete(baseFolder || 'iPhone');
       }
       onClose();
     }
   };
 
-  const handleConfirmClose = () => {
+  const handleConfirmClose = async () => {
     setShowCloseConfirm(false);
+    try {
+      await cancelDeviceSync();
+    } catch (e) {
+      console.error(e);
+    }
+    setIsSyncing(false);
     onClose();
   };
 
@@ -281,17 +345,28 @@ export const IPhoneSyncModal: React.FC<IPhoneSyncModalProps> = ({
         <div className="iphone-modal-body">
           {/* Active Sync In Progress Screen */}
           {isSyncing && (
-            <div className="sync-in-progress-card glass-panel">
+            <div className={`sync-in-progress-card glass-panel ${syncProgress?.is_paused ? 'sync-card-paused' : ''}`}>
               <div className="sync-progress-header">
                 <div className="sync-pulse-indicator">
-                  <UploadCloud size={28} className="text-cyan-400 spin-slow" />
+                  {syncProgress?.is_paused ? (
+                    <Pause size={28} className="text-amber-400" />
+                  ) : (
+                    <UploadCloud size={28} className="text-cyan-400 spin-slow" />
+                  )}
                 </div>
                 <div>
-                  <h4 className="sync-title">
-                    Syncing {syncProgress?.device_name || 'iPhone'} to AWS S3 Vault
-                  </h4>
+                  <div className="sync-title-with-badge">
+                    <h4 className="sync-title">
+                      Syncing {syncProgress?.device_name || 'iPhone'} to AWS S3 Vault
+                    </h4>
+                    {syncProgress?.is_paused && (
+                      <span className="sync-paused-badge">Paused</span>
+                    )}
+                  </div>
                   <p className="sync-sub">
-                    Streaming photos directly over USB without cluttering local disk
+                    {syncProgress?.is_paused
+                      ? 'Transfer paused. Press Resume to continue streaming photos.'
+                      : 'Streaming photos directly over USB without cluttering local disk'}
                   </p>
                 </div>
               </div>
@@ -300,7 +375,7 @@ export const IPhoneSyncModal: React.FC<IPhoneSyncModalProps> = ({
               <div className="sync-progress-bar-wrap">
                 <div className="sync-progress-bar-bg">
                   <div
-                    className="sync-progress-bar-fill"
+                    className={`sync-progress-bar-fill ${syncProgress?.is_paused ? 'fill-paused' : ''}`}
                     style={{ width: `${percentComplete}%` }}
                   />
                 </div>
@@ -312,12 +387,47 @@ export const IPhoneSyncModal: React.FC<IPhoneSyncModalProps> = ({
                 </div>
               </div>
 
+              {/* Active Sync Action Controls */}
+              <div className="sync-active-controls">
+                {syncProgress?.is_paused ? (
+                  <button
+                    type="button"
+                    className="btn btn-sync-action btn-sync-resume pulse-glow"
+                    onClick={handleResumeSync}
+                    disabled={isPausingOrResuming}
+                  >
+                    <Play size={15} />
+                    <span>Resume Transfer</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-sync-action btn-sync-pause"
+                    onClick={handlePauseSync}
+                    disabled={isPausingOrResuming}
+                  >
+                    <Pause size={15} />
+                    <span>Pause Transfer</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="btn btn-sync-action btn-sync-cancel"
+                  onClick={() => setShowCancelConfirm(true)}
+                  disabled={isCancelling}
+                >
+                  <X size={15} />
+                  <span>Cancel Sync</span>
+                </button>
+              </div>
+
               {/* Real-time Status details */}
               <div className="sync-status-box">
                 <div className="sync-status-row">
                   <span className="sync-label">Status:</span>
-                  <span className="sync-val text-cyan-300">
-                    {syncProgress?.status || 'Connecting to device stream...'}
+                  <span className={`sync-val ${syncProgress?.is_paused ? 'text-amber-300' : 'text-cyan-300'}`}>
+                    {syncProgress?.status || (syncProgress?.is_paused ? 'Paused' : 'Connecting to device stream...')}
                   </span>
                 </div>
                 {syncProgress?.current_file && (
@@ -386,8 +496,49 @@ export const IPhoneSyncModal: React.FC<IPhoneSyncModalProps> = ({
             </div>
           )}
 
+          {/* Sync Cancelled Screen */}
+          {!isSyncing && !syncFinished && (syncCancelled || syncProgress?.is_cancelled) && (
+            <div className="sync-complete-card sync-cancelled-card glass-panel">
+              <div className="sync-cancelled-icon-wrap">
+                <AlertTriangle size={48} className="text-amber-400" />
+              </div>
+              <h4 className="sync-complete-title">iPhone Vault Sync Cancelled</h4>
+              <p className="sync-complete-desc">
+                The sync session was stopped by user request. {syncProgress?.current_index || 0} photos
+                have been safely transferred to your AWS S3 Vault under{' '}
+                <code className="folder-code">/{baseFolder || 'iPhone'}/...</code>.
+                Unsynced media remains untouched on your iPhone.
+              </p>
+              <div className="sync-complete-actions">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSyncComplete(baseFolder || 'iPhone');
+                    onClose();
+                  }}
+                  className="btn btn-primary pulse-glow"
+                >
+                  <Folder size={16} />
+                  <span>Open "{baseFolder || 'iPhone'}" in Vault</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSyncCancelled(false);
+                    setSyncProgress(null);
+                    checkStatus();
+                  }}
+                  className="btn btn-secondary"
+                >
+                  <RefreshCw size={15} />
+                  <span>Return to Catalog / Start New Sync</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Pre-sync Device Discovery & Catalog Inspection Screen */}
-          {!isSyncing && !syncFinished && (
+          {!isSyncing && !syncFinished && !syncCancelled && !syncProgress?.is_cancelled && (
             <>
               {/* Device Status Bar */}
               <div className="device-status-banner glass-panel">
@@ -689,16 +840,51 @@ export const IPhoneSyncModal: React.FC<IPhoneSyncModalProps> = ({
 
         {/* Modal Footer */}
         <div className="upload-modal-footer">
-          <button
-            type="button"
-            onClick={handleAttemptClose}
-            className="btn btn-secondary"
-            disabled={isScanningCatalog}
-          >
-            {isSyncing ? 'Cancel Sync' : 'Close'}
-          </button>
+          {isSyncing ? (
+            <div className="modal-footer-sync-actions">
+              {syncProgress?.is_paused ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sync-resume pulse-glow"
+                  onClick={handleResumeSync}
+                  disabled={isPausingOrResuming}
+                >
+                  <Play size={15} />
+                  <span>Resume Sync</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sync-pause"
+                  onClick={handlePauseSync}
+                  disabled={isPausingOrResuming}
+                >
+                  <Pause size={15} />
+                  <span>Pause Sync</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowCancelConfirm(true)}
+                className="btn btn-danger-soft"
+                disabled={isCancelling}
+              >
+                <X size={15} />
+                <span>Cancel Sync</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleAttemptClose}
+              className="btn btn-secondary"
+              disabled={isScanningCatalog}
+            >
+              Close
+            </button>
+          )}
 
-          {!isSyncing && !syncFinished && status?.connected && !status.locked && catalog && (
+          {!isSyncing && !syncFinished && !syncCancelled && !syncProgress?.is_cancelled && status?.connected && !status.locked && catalog && (
             <button
               type="button"
               onClick={handleStartSync}
@@ -714,6 +900,37 @@ export const IPhoneSyncModal: React.FC<IPhoneSyncModalProps> = ({
             </button>
           )}
         </div>
+
+        {/* Cancel Sync Confirmation Dialog */}
+        {showCancelConfirm && (
+          <div className="close-confirm-overlay glass-panel">
+            <div className="close-confirm-content">
+              <AlertTriangle size={36} className="text-amber-400" />
+              <h4 className="confirm-title">Cancel iPhone Sync?</h4>
+              <p className="confirm-desc">
+                Are you sure you want to stop the ongoing sync? Photos already transferred ({syncProgress?.current_index || 0} files)
+                will remain safely saved in your S3 Vault. Unsynced photos will stay on your iPhone.
+              </p>
+              <div className="confirm-buttons-row">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setShowCancelConfirm(false)}
+                >
+                  Continue Syncing
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={handleCancelSync}
+                  disabled={isCancelling}
+                >
+                  {isCancelling ? 'Cancelling...' : 'Yes, Cancel Sync'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Interrupt Confirmation Dialog */}
         {showCloseConfirm && (

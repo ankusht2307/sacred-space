@@ -295,6 +295,10 @@ pub struct DeviceSyncRequest {
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct DeviceSyncProgress {
     pub is_syncing: bool,
+    #[serde(default)]
+    pub is_paused: bool,
+    #[serde(default)]
+    pub is_cancelled: bool,
     pub device_name: Option<String>,
     pub current_file: Option<String>,
     pub current_index: usize,

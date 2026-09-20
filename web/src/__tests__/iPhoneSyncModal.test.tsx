@@ -11,6 +11,9 @@ vi.mock('../services/api', async () => {
     fetchDeviceCatalog: vi.fn(),
     startDeviceSync: vi.fn(),
     fetchDeviceSyncProgress: vi.fn(),
+    pauseDeviceSync: vi.fn(),
+    resumeDeviceSync: vi.fn(),
+    cancelDeviceSync: vi.fn(),
   };
 });
 
@@ -140,6 +143,66 @@ describe('IPhoneSyncModal Component', () => {
       only_new: true,
       media_filter: 'all',
     });
+  });
+
+  it('allows pausing and resuming sync in modal view', async () => {
+    vi.mocked(api.fetchDeviceSyncProgress).mockResolvedValue({
+      is_syncing: true,
+      is_paused: false,
+      current_index: 3,
+      total_files: 10,
+      bytes_synced: 100000,
+      total_bytes: 500000,
+      status: 'Transferring photos...',
+    });
+    vi.mocked(api.pauseDeviceSync).mockResolvedValue({ status: 'paused' });
+
+    render(
+      <IPhoneSyncModal isOpen={true} onClose={vi.fn()} onSyncComplete={vi.fn()} />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Syncing iPhone to AWS S3 Vault/i)).toBeDefined();
+    });
+
+    const pauseBtns = screen.getAllByRole('button', { name: /pause/i });
+    expect(pauseBtns.length).toBeGreaterThan(0);
+    fireEvent.click(pauseBtns[0]);
+
+    expect(api.pauseDeviceSync).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows cancelling sync in modal view after confirmation', async () => {
+    vi.mocked(api.fetchDeviceSyncProgress).mockResolvedValue({
+      is_syncing: true,
+      is_paused: false,
+      current_index: 4,
+      total_files: 10,
+      bytes_synced: 200000,
+      total_bytes: 500000,
+      status: 'Transferring photos...',
+    });
+    vi.mocked(api.cancelDeviceSync).mockResolvedValue({ status: 'cancelled' });
+
+    render(
+      <IPhoneSyncModal isOpen={true} onClose={vi.fn()} onSyncComplete={vi.fn()} />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Syncing iPhone to AWS S3 Vault/i)).toBeDefined();
+    });
+
+    const cancelBtns = screen.getAllByRole('button', { name: /cancel/i });
+    fireEvent.click(cancelBtns[0]);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Cancel iPhone Sync\?/i)).toBeDefined();
+    });
+
+    const confirmBtn = screen.getByRole('button', { name: /Yes, Cancel Sync/i });
+    fireEvent.click(confirmBtn);
+
+    expect(api.cancelDeviceSync).toHaveBeenCalledTimes(1);
   });
 
   it('does not close modal on backdrop click', async () => {

@@ -52,12 +52,14 @@ if ! command -v npm &> /dev/null; then
 fi
 
 # Check Device Bridge
-if [ ! -f "${REPO_ROOT}/backend/bin/wormhole-device-bridge" ] && [ -f "${REPO_ROOT}/backend/src/device_bridge/main.swift" ]; then
-    if command -v swiftc &> /dev/null; then
-        echo -e "  ⚙️ Compiling native Apple ImageCaptureCore device bridge..."
-        mkdir -p "${REPO_ROOT}/backend/bin"
-        swiftc -O "${REPO_ROOT}/backend/src/device_bridge/main.swift" -o "${REPO_ROOT}/backend/bin/wormhole-device-bridge"
-        echo -e "  ${GREEN}✓ Native device bridge compiled:${NC} backend/bin/wormhole-device-bridge"
+if [ -f "${REPO_ROOT}/backend/src/device_bridge/main.swift" ]; then
+    if [ ! -f "${REPO_ROOT}/backend/bin/wormhole-device-bridge" ] || [ "${REPO_ROOT}/backend/src/device_bridge/main.swift" -nt "${REPO_ROOT}/backend/bin/wormhole-device-bridge" ]; then
+        if command -v swiftc &> /dev/null; then
+            echo -e "  ⚙️ Compiling native Apple ImageCaptureCore device bridge..."
+            mkdir -p "${REPO_ROOT}/backend/bin"
+            swiftc -O "${REPO_ROOT}/backend/src/device_bridge/main.swift" -o "${REPO_ROOT}/backend/bin/wormhole-device-bridge"
+            echo -e "  ${GREEN}✓ Native device bridge compiled:${NC} backend/bin/wormhole-device-bridge"
+        fi
     fi
 fi
 

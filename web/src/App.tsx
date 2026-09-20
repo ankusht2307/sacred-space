@@ -9,7 +9,9 @@ import { MediaGrid } from './components/MediaGrid';
 import { MediaViewer } from './components/MediaViewer';
 import { StatsBar } from './components/StatsBar';
 import { UploadModal } from './components/UploadModal';
+import { UploadPage } from './components/UploadPage';
 import { IPhoneSyncModal } from './components/iPhoneSyncModal';
+import { IPhoneSyncPage } from './components/IPhoneSyncPage';
 import {
   deleteFolder,
   deleteMedia,
@@ -86,6 +88,13 @@ export function App() {
   });
   const [page, setPage] = useState(1);
   const [isLoading, setIsLoading] = useState(true);
+  const [currentView, setCurrentView] = useState<'explorer' | 'upload' | 'iphone-sync'>(() => {
+    if (typeof window !== 'undefined') {
+      if (window.location.hash === '#upload') return 'upload';
+      if (window.location.hash === '#iphone-sync') return 'iphone-sync';
+    }
+    return 'explorer';
+  });
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [selectedMedia, setSelectedMedia] = useState<MediaItem | null>(null);
   const [deleteTargetMedia, setDeleteTargetMedia] = useState<MediaItem | null>(null);
@@ -94,6 +103,48 @@ export function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isIPhoneSyncOpen, setIsIPhoneSyncOpen] = useState(false);
   const [deviceStatus, setDeviceStatus] = useState<DeviceStatusResponse | null>(null);
+
+  // Sync currentView with browser URL hash
+  useEffect(() => {
+    const handleHashChange = () => {
+      if (window.location.hash === '#upload') {
+        setCurrentView('upload');
+      } else if (window.location.hash === '#iphone-sync') {
+        setCurrentView('iphone-sync');
+      } else {
+        setCurrentView('explorer');
+      }
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, []);
+
+  const navigateToUpload = (targetFolder?: string) => {
+    if (targetFolder) {
+      setCurrentPath(targetFolder);
+    }
+    setCurrentView('upload');
+    if (window.location.hash !== '#upload') {
+      window.location.hash = '#upload';
+    }
+  };
+
+  const navigateToIPhoneSync = () => {
+    setCurrentView('iphone-sync');
+    if (window.location.hash !== '#iphone-sync') {
+      window.location.hash = '#iphone-sync';
+    }
+  };
+
+  const navigateToExplorer = (targetFolder?: string) => {
+    if (targetFolder) {
+      handleNavigate(targetFolder);
+    }
+    setCurrentView('explorer');
+    if (window.location.hash === '#upload' || window.location.hash === '#iphone-sync') {
+      window.location.hash = '';
+    }
+  };
 
   // Background USB status check for live toolbar pill
   useEffect(() => {
@@ -184,7 +235,7 @@ export function App() {
       folder: folderPath,
     }));
     setPage(1);
-    setIsUploadOpen(true);
+    navigateToUpload(folderPath);
     showToast(`Created folder "${folderPath}". Ready to upload.`);
   };
 
@@ -312,62 +363,82 @@ export function App() {
       <div className="ambient-glow-1" />
       <div className="ambient-glow-2" />
 
-      {/* Header */}
-      <Header stats={stats} onOpenUpload={() => setIsUploadOpen(true)} />
+      {/* Header with dual-mode awareness */}
+      <Header
+        stats={stats}
+        onOpenUpload={() => navigateToUpload()}
+        currentView={currentView}
+        onBackToVault={() => navigateToExplorer()}
+      />
 
-      {/* Main Explorer Content Area */}
-      <main className="main-content">
-        {/* Storage Stats Bar (Overview) */}
-        <StatsBar stats={stats} />
-
-        {/* File Explorer Breadcrumbs */}
-        <ExplorerBreadcrumbs
-          currentPath={currentPath}
-          onNavigate={handleNavigate}
-          itemsCount={media?.items.length}
+      {/* Main View: Dedicated Full-Page Upload Studio OR File Explorer */}
+      {currentView === 'upload' ? (
+        <UploadPage
+          onBack={() => navigateToExplorer()}
+          onUploadSuccess={handleUploadSuccess}
+          initialFolder={currentPath}
+          availableFolders={folders}
+          onNavigateFolder={(target) => navigateToExplorer(target)}
         />
-
-        {/* Explorer Toolbar: Search, Sort, New Folder & Targeted Upload */}
-        <ExplorerToolbar
-          currentPath={currentPath}
-          filters={filters}
-          onChangeFilters={handleFilterChange}
-          onRefresh={() => {
-            loadStats();
-            loadFolders();
-            loadMedia();
-          }}
-          isLoading={isLoading}
-          onOpenUpload={() => setIsUploadOpen(true)}
-          onCreateFolder={handleCreateFolder}
-          onOpeniPhoneSync={() => setIsIPhoneSyncOpen(true)}
-          deviceStatus={deviceStatus}
+      ) : currentView === 'iphone-sync' ? (
+        <IPhoneSyncPage
+          onBack={() => navigateToExplorer()}
+          onSyncComplete={handleiPhoneSyncComplete}
         />
+      ) : (
+        <main className="main-content">
+          {/* Storage Stats Bar (Overview) */}
+          <StatsBar stats={stats} />
 
-        {/* Hierarchical Explorer Grid (Folders & Files) */}
-        <MediaGrid
-          currentPath={currentPath}
-          folders={currentLevelFolders}
-          items={media?.items || []}
-          isLoading={isLoading}
-          onOpenFolder={handleNavigate}
-          onDeleteFolder={(folder, e) => {
-            e.stopPropagation();
-            setDeleteTargetFolder(folder);
-          }}
-          onSelectMedia={(item) => setSelectedMedia(item)}
-          onToggleFavorite={handleToggleFavorite}
-          onDeleteMedia={(item, e) => {
-            e.stopPropagation();
-            setDeleteTargetMedia(item);
-          }}
-          onOpenUpload={() => setIsUploadOpen(true)}
-          hasFilters={hasActiveSearch}
-          onClearFilters={handleClearFilters}
-        />
-      </main>
+          {/* File Explorer Breadcrumbs */}
+          <ExplorerBreadcrumbs
+            currentPath={currentPath}
+            onNavigate={handleNavigate}
+            itemsCount={media?.items.length}
+          />
 
-      {/* Direct S3 Upload Modal (Pre-targets current folder!) */}
+          {/* Explorer Toolbar: Search, Sort, New Folder & Targeted Upload */}
+          <ExplorerToolbar
+            currentPath={currentPath}
+            filters={filters}
+            onChangeFilters={handleFilterChange}
+            onRefresh={() => {
+              loadStats();
+              loadFolders();
+              loadMedia();
+            }}
+            isLoading={isLoading}
+            onOpenUpload={() => navigateToUpload()}
+            onCreateFolder={handleCreateFolder}
+            onOpeniPhoneSync={() => navigateToIPhoneSync()}
+            deviceStatus={deviceStatus}
+          />
+
+          {/* Hierarchical Explorer Grid (Folders & Files) */}
+          <MediaGrid
+            currentPath={currentPath}
+            folders={currentLevelFolders}
+            items={media?.items || []}
+            isLoading={isLoading}
+            onOpenFolder={handleNavigate}
+            onDeleteFolder={(folder, e) => {
+              e.stopPropagation();
+              setDeleteTargetFolder(folder);
+            }}
+            onSelectMedia={(item) => setSelectedMedia(item)}
+            onToggleFavorite={handleToggleFavorite}
+            onDeleteMedia={(item, e) => {
+              e.stopPropagation();
+              setDeleteTargetMedia(item);
+            }}
+            onOpenUpload={() => navigateToUpload()}
+            hasFilters={hasActiveSearch}
+            onClearFilters={handleClearFilters}
+          />
+        </main>
+      )}
+
+      {/* Legacy/Direct S3 Upload Modal Fallback if triggered */}
       {isUploadOpen && (
         <UploadModal
           isOpen={isUploadOpen}

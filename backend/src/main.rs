@@ -41,6 +41,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         s3,
         config: config.clone(),
         sync_progress: Arc::new(tokio::sync::RwLock::new(backend::models::DeviceSyncProgress::default())),
+        sync_cancel_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        sync_pause_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
 
     let app = routes::create_router(state);
