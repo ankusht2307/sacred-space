@@ -1,6 +1,7 @@
 use crate::handlers::media;
 use crate::handlers::upload::{self, AppState};
 use axum::{
+    extract::DefaultBodyLimit,
     http::{header, Method},
     response::IntoResponse,
     routing::{get, post},
@@ -41,6 +42,22 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/uploads/presign", post(upload::presign_upload))
         .route("/api/uploads/complete", post(upload::complete_upload))
         .route("/api/uploads/direct", post(upload::direct_upload))
+        .route(
+            "/api/uploads/multipart/initiate",
+            post(upload::initiate_multipart_upload),
+        )
+        .route(
+            "/api/uploads/multipart/part-url",
+            post(upload::presign_multipart_part),
+        )
+        .route(
+            "/api/uploads/multipart/complete",
+            post(upload::complete_multipart_upload),
+        )
+        .route(
+            "/api/uploads/multipart/abort",
+            post(upload::abort_multipart_upload),
+        )
         .route("/api/media", get(media::list_media))
         .route(
             "/api/media/:id",
@@ -56,5 +73,7 @@ pub fn create_router(state: AppState) -> Router {
         .layer(cors)
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
+        .layer(DefaultBodyLimit::max(10 * 1024 * 1024 * 1024))
+
         .with_state(state)
 }

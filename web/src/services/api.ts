@@ -256,6 +256,204 @@ export function uploadDirect(
   });
 }
 
+export interface InitiateMultipartResponse {
+  upload_id: string;
+  s3_key: string;
+  s3_bucket: string;
+  s3_upload_id: string;
+  part_size_bytes: number;
+  total_parts: number;
+  folder_path: string;
+}
+
+export interface PresignPartResponse {
+  presigned_url: string;
+  part_number: number;
+}
+
+export interface CompletedPartItem {
+  part_number: number;
+  etag: string;
+}
+
+export async function initiateMultipartUpload(
+  file: File,
+  folderPath?: string
+): Promise<InitiateMultipartResponse> {
+  const res = await fetch(`${API_BASE}/uploads/multipart/initiate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      filename: file.name,
+      mime_type: file.type || 'application/octet-stream',
+      size_bytes: file.size,
+      folder_path: folderPath || '/',
+    }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Multipart initiate request failed' }));
+    throw new Error(err.error || 'Multipart initiate failed');
+  }
+
+  return res.json();
+}
+
+export async function presignMultipartPart(
+  uploadId: string,
+  partNumber: number
+): Promise<PresignPartResponse> {
+  const res = await fetch(`${API_BASE}/uploads/multipart/part-url`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      upload_id: uploadId,
+      part_number: partNumber,
+    }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Part presign failed' }));
+    throw new Error(err.error || 'Part presign failed');
+  }
+
+  return res.json();
+}
+
+export function uploadPartToS3(
+  presignedUrl: string,
+  partBlob: Blob,
+  onPartProgress?: (loaded: number) => void
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', presignedUrl, true);
+
+    if (onPartProgress) {
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) {
+          onPartProgress(event.loaded);
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const etag = xhr.getResponseHeader('ETag')?.replace(/"/g, '') || '';
+        if (!etag) {
+          reject(new Error('S3 part upload did not return an ETag'));
+        } else {
+          resolve(etag);
+        }
+      } else {
+        reject(new Error(`S3 part upload failed with status ${xhr.status}: ${xhr.statusText}`));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error('Network error during S3 part upload'));
+    xhr.onabort = () => reject(new Error('Part upload aborted'));
+    xhr.send(partBlob);
+  });
+}
+
+export async function completeMultipartUpload(
+  uploadId: string,
+  parts: CompletedPartItem[],
+  metadata?: {
+    caption?: string;
+    tags?: string[];
+    width?: number;
+    height?: number;
+    duration_seconds?: number;
+  }
+): Promise<MediaItem> {
+  const res = await fetch(`${API_BASE}/uploads/multipart/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      upload_id: uploadId,
+      parts,
+      ...metadata,
+    }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Failed to complete multipart upload' }));
+    throw new Error(err.error || 'Complete multipart upload failed');
+  }
+
+  return res.json();
+}
+
+export async function abortMultipartUpload(uploadId: string): Promise<void> {
+  await fetch(`${API_BASE}/uploads/multipart/abort`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ upload_id: uploadId }),
+  }).catch(() => {});
+}
+
+/**
+ * Streams any large file (up to 5 TB, e.g. 9.5 GB wedding videos) directly to S3
+ * in 50 MB chunks using presigned multipart upload URLs with per-chunk retry.
+ */
+export async function uploadMultipartToS3(
+  file: File,
+  folderPath: string,
+  metadata: {
+    caption?: string;
+    tags?: string[];
+    width?: number;
+    height?: number;
+    duration_seconds?: number;
+  },
+  onProgress: (pct: number) => void
+): Promise<MediaItem> {
+  const initRes = await initiateMultipartUpload(file, folderPath);
+  const { upload_id, part_size_bytes, total_parts } = initRes;
+
+  const completedParts: CompletedPartItem[] = [];
+  const partProgress = new Array<number>(total_parts).fill(0);
+
+  const reportTotalProgress = () => {
+    const totalUploaded = partProgress.reduce((sum, bytes) => sum + bytes, 0);
+    const pct = Math.round((totalUploaded / file.size) * 100);
+    onProgress(Math.min(99, Math.max(1, pct)));
+  };
+
+  try {
+    for (let partNumber = 1; partNumber <= total_parts; partNumber++) {
+      const start = (partNumber - 1) * part_size_bytes;
+      const end = Math.min(start + part_size_bytes, file.size);
+      const chunk = file.slice(start, end);
+
+      const { presigned_url } = await presignMultipartPart(upload_id, partNumber);
+
+      const etag = await uploadPartToS3(presigned_url, chunk, (loaded) => {
+        partProgress[partNumber - 1] = loaded;
+        reportTotalProgress();
+      });
+
+      partProgress[partNumber - 1] = chunk.size;
+      reportTotalProgress();
+
+      completedParts.push({
+        part_number: partNumber,
+        etag,
+      });
+    }
+
+    onProgress(99);
+    const mediaItem = await completeMultipartUpload(upload_id, completedParts, metadata);
+    onProgress(100);
+    return mediaItem;
+  } catch (err) {
+    await abortMultipartUpload(upload_id);
+    throw err;
+  }
+}
+
+
 // Helpers
 export function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 B';

@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   FileText,
   Film,
@@ -9,7 +10,10 @@ import {
   FolderUp,
   Image as ImageIcon,
   Loader2,
+  Plus,
+  RotateCw,
   Tag,
+  Trash2,
   UploadCloud,
   X,
 } from 'lucide-react';
@@ -18,9 +22,10 @@ import {
   formatBytes,
   requestPresignedUpload,
   uploadDirect,
+  uploadMultipartToS3,
   uploadToS3,
 } from '../services/api';
-import { convertHeicToJpegUrl, isHeicFile } from '../services/heicPreview';
+import { isHeicFile } from '../services/heicPreview';
 import type { FolderSummary, MediaItem, UploadProgressItem } from '../types';
 
 interface UploadModalProps {
@@ -41,6 +46,9 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   const [dragActive, setDragActive] = useState(false);
   const [queue, setQueue] = useState<UploadProgressItem[]>([]);
   const [isUploading, setIsUploading] = useState(false);
+  const [hasStarted, setHasStarted] = useState(false);
+  const [showCloseConfirm, setShowCloseConfirm] = useState(false);
+
   const [globalCaption, setGlobalCaption] = useState('');
   const [globalTags, setGlobalTags] = useState('');
   const [destinationFolder, setDestinationFolder] = useState<string>(
@@ -52,6 +60,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const progressThrottleRef = useRef<{ [id: string]: number }>({});
 
   useEffect(() => {
     if (initialFolder && initialFolder !== 'All') {
@@ -62,6 +71,19 @@ export const UploadModal: React.FC<UploadModalProps> = ({
       setIsChangingFolder(false);
     }
   }, [initialFolder, isOpen]);
+
+  // Reset modal state when closed
+  useEffect(() => {
+    if (!isOpen) {
+      setQueue([]);
+      setIsUploading(false);
+      setHasStarted(false);
+      setShowCloseConfirm(false);
+      setGlobalCaption('');
+      setGlobalTags('');
+      progressThrottleRef.current = {};
+    }
+  }, [isOpen]);
 
   const handleDrag = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -95,70 +117,76 @@ export const UploadModal: React.FC<UploadModalProps> = ({
     const newItems: UploadProgressItem[] = fileList.map((file) => {
       const isImg = file.type.startsWith('image/');
       const isHeic = isHeicFile(file.name);
-      const previewUrl = isImg && !isHeic ? URL.createObjectURL(file) : undefined;
+      // Fast lightweight preview only for small standard images
+      // As requested: keep HEIC as is without heavy client-side transcoding
+      const previewUrl = isImg && !isHeic && file.size < 15 * 1024 * 1024
+        ? URL.createObjectURL(file)
+        : undefined;
+
       const relPath = (file as any).webkitRelativePath || file.name;
 
-      const item: UploadProgressItem = {
-        id: Math.random().toString(36).substring(2, 9),
+      return {
+        id: Math.random().toString(36).substring(2, 9) + Date.now().toString(36),
         file,
         previewUrl,
         progress: 0,
         status: 'queued',
         relativePath: relPath,
       };
-
-      // Asynchronously decode HEIC for preview
-      if (isHeic) {
-        convertHeicToJpegUrl(file)
-          .then((heicUrl) => {
-            setQueue((prev) =>
-              prev.map((q) => (q.id === item.id ? { ...q, previewUrl: heicUrl } : q))
-            );
-          })
-          .catch((err) => {
-            console.debug('HEIC preview could not be generated:', err);
-          });
-      }
-
-      return item;
     });
 
     setQueue((prev) => [...prev, ...newItems]);
   };
 
-  const handleDrop = useCallback(
-    (e: React.DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      setDragActive(false);
-      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-        processFiles(e.dataTransfer.files);
-      }
-    },
-    []
-  );
+  const handleDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      processFiles(e.dataTransfer.files);
+    }
+  }, []);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
       processFiles(e.target.files);
     }
+    // Reset file input value to allow re-selecting the same file if needed
+    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const handleFolderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
       processFiles(e.target.files);
     }
+    if (folderInputRef.current) folderInputRef.current.value = '';
   };
 
   const removeQueueItem = (id: string) => {
     setQueue((prev) => prev.filter((item) => item.id !== id));
   };
 
+  // Throttled progress update to keep 60 FPS UI responsiveness
+  const updateItemProgress = (id: string, pct: number) => {
+    const last = progressThrottleRef.current[id] || 0;
+    if (pct - last >= 4 || pct === 100) {
+      progressThrottleRef.current[id] = pct;
+      setQueue((prev) =>
+        prev.map((it) => (it.id === id ? { ...it, progress: pct } : it))
+      );
+    }
+  };
+
   // Helper to extract image/video dimensions & duration in browser
   const extractMediaDetails = async (
     file: File
   ): Promise<{ width?: number; height?: number; duration?: number }> => {
-    if (file.type.startsWith('image/')) {
+    // Only attempt browser metadata extraction for reasonable sizes to prevent hangs
+    if (file.size > 200 * 1024 * 1024) {
+      return {};
+    }
+
+    if (file.type.startsWith('image/') && !isHeicFile(file.name)) {
       return new Promise((resolve) => {
         const img = new Image();
         const url = URL.createObjectURL(file);
@@ -174,7 +202,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
       });
     }
 
-    if (file.type.startsWith('video/')) {
+    if (file.type.startsWith('video/') && file.size < 500 * 1024 * 1024) {
       return new Promise((resolve) => {
         const video = document.createElement('video');
         video.preload = 'metadata';
@@ -203,78 +231,86 @@ export const UploadModal: React.FC<UploadModalProps> = ({
     parsedTags: string[]
   ): Promise<void> => {
     const targetFolder = getEffectiveFolderForItem(item);
+    const MULTIPART_THRESHOLD = 100 * 1024 * 1024; // 100 MB (Mandatory for >5GB AWS S3 limit)
 
     try {
       let savedMedia: MediaItem;
+      const meta = await extractMediaDetails(item.file);
 
-      // Step 1: Request presigned S3 URL with target folder
-      setQueue((prev) =>
-        prev.map((it) =>
-          it.id === item.id ? { ...it, status: 'presigning', progress: 5 } : it
-        )
-      );
-
-      try {
-        const presignRes = await requestPresignedUpload(item.file, targetFolder);
-
-        // Step 2: Upload directly to S3 via PUT stream
+      if (item.file.size > MULTIPART_THRESHOLD) {
+        // Large File (>100MB up to 5TB, e.g. 9.5GB videos): Use S3 Presigned Multipart Upload
         setQueue((prev) =>
           prev.map((it) =>
-            it.id === item.id ? { ...it, status: 'uploading', progress: 10 } : it
+            it.id === item.id ? { ...it, status: 'uploading', progress: 5 } : it
           )
         );
 
-        const etag = await uploadToS3(presignRes.presigned_url, item.file, (pct) => {
-          setQueue((prev) =>
-            prev.map((it) =>
-              it.id === item.id ? { ...it, progress: Math.max(10, Math.min(95, pct)) } : it
-            )
-          );
-        });
-
-        // Step 3: Extract client metadata & notify backend
-        setQueue((prev) =>
-          prev.map((it) =>
-            it.id === item.id ? { ...it, status: 'completing', progress: 96 } : it
-          )
-        );
-
-        const meta = await extractMediaDetails(item.file);
-
-        savedMedia = await completeUpload(presignRes.upload_id, {
-          etag,
-          width: meta.width,
-          height: meta.height,
-          duration_seconds: meta.duration,
-          caption: globalCaption.trim() || undefined,
-          tags: parsedTags.length > 0 ? parsedTags : undefined,
-        });
-      } catch (s3Err) {
-        console.warn('Presigned S3 PUT failed, falling back to direct server proxy:', s3Err);
-        setQueue((prev) =>
-          prev.map((it) =>
-            it.id === item.id ? { ...it, status: 'uploading', progress: 20 } : it
-          )
-        );
-
-        savedMedia = await uploadDirect(
+        savedMedia = await uploadMultipartToS3(
           item.file,
+          targetFolder,
           {
             caption: globalCaption.trim() || undefined,
             tags: parsedTags.length > 0 ? parsedTags : undefined,
-            folder_path: targetFolder,
+            width: meta.width,
+            height: meta.height,
+            duration_seconds: meta.duration,
           },
           (pct) => {
-            setQueue((prev) =>
-              prev.map((it) =>
-                it.id === item.id ? { ...it, progress: Math.max(20, Math.min(95, pct)) } : it
-              )
-            );
+            updateItemProgress(item.id, pct);
           }
         );
+      } else {
+        // Standard File (<=100MB): Single PUT Presigned Upload
+        setQueue((prev) =>
+          prev.map((it) =>
+            it.id === item.id ? { ...it, status: 'presigning', progress: 5 } : it
+          )
+        );
+
+        try {
+          const presignRes = await requestPresignedUpload(item.file, targetFolder);
+
+          setQueue((prev) =>
+            prev.map((it) =>
+              it.id === item.id ? { ...it, status: 'uploading', progress: 10 } : it
+            )
+          );
+
+          const etag = await uploadToS3(presignRes.presigned_url, item.file, (pct) => {
+            updateItemProgress(item.id, Math.max(10, Math.min(95, pct)));
+          });
+
+          setQueue((prev) =>
+            prev.map((it) =>
+              it.id === item.id ? { ...it, status: 'completing', progress: 96 } : it
+            )
+          );
+
+          savedMedia = await completeUpload(presignRes.upload_id, {
+            etag,
+            width: meta.width,
+            height: meta.height,
+            duration_seconds: meta.duration,
+            caption: globalCaption.trim() || undefined,
+            tags: parsedTags.length > 0 ? parsedTags : undefined,
+          });
+        } catch (s3Err) {
+          console.warn('Presigned S3 PUT failed, falling back to direct server proxy:', s3Err);
+          savedMedia = await uploadDirect(
+            item.file,
+            {
+              caption: globalCaption.trim() || undefined,
+              tags: parsedTags.length > 0 ? parsedTags : undefined,
+              folder_path: targetFolder,
+            },
+            (pct) => {
+              updateItemProgress(item.id, Math.max(20, Math.min(95, pct)));
+            }
+          );
+        }
       }
 
-      // Step 4: Done
+      // Step: Done
       setQueue((prev) =>
         prev.map((it) =>
           it.id === item.id
@@ -295,87 +331,157 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   };
 
   // Parallel Upload Pool (concurrency = 4)
-  const startUpload = async () => {
-    if (queue.length === 0 || isUploading) return;
+  const startUpload = async (itemsToUpload?: UploadProgressItem[]) => {
+    const targetItems = itemsToUpload || queue.filter((i) => i.status !== 'done');
+    if (targetItems.length === 0 || isUploading) return;
+
     setIsUploading(true);
+    setHasStarted(true);
 
     const parsedTags = globalTags
       .split(',')
       .map((t) => t.trim().replace(/^#/, ''))
       .filter(Boolean);
 
-    const pendingItems = queue.filter((i) => i.status !== 'done');
     const CONCURRENCY = 4;
     let nextIndex = 0;
 
     const worker = async () => {
-      while (nextIndex < pendingItems.length) {
-        const item = pendingItems[nextIndex++];
+      while (nextIndex < targetItems.length) {
+        const item = targetItems[nextIndex++];
         await uploadSingleItem(item, parsedTags);
       }
     };
 
     const workers = Array.from(
-      { length: Math.min(CONCURRENCY, pendingItems.length) },
+      { length: Math.min(CONCURRENCY, targetItems.length) },
       () => worker()
     );
 
     await Promise.all(workers);
-
     setIsUploading(false);
     onUploadSuccess();
   };
 
-  if (!isOpen) return null;
+  // Retry failed items
+  const retryFailedUploads = () => {
+    const failedItems = queue.filter((i) => i.status === 'error');
+    // Reset failed items status to queued
+    setQueue((prev) =>
+      prev.map((it) => (it.status === 'error' ? { ...it, status: 'queued', progress: 0, error: undefined } : it))
+    );
+    startUpload(failedItems);
+  };
+
+  // Safe close handler with upload-in-progress confirmation
+  const handleAttemptClose = () => {
+    if (isUploading) {
+      setShowCloseConfirm(true);
+    } else {
+      onClose();
+    }
+  };
+
+  const handleConfirmCancelAndClose = () => {
+    setShowCloseConfirm(false);
+    setIsUploading(false);
+    onClose();
+  };
+
+  // Deduplicate available folders list
+  const distinctFoldersList = useMemo(() => {
+    const map = new Map<string, FolderSummary>();
+    availableFolders.forEach((f) => {
+      if (f.folder_path && f.folder_path !== '/') {
+        map.set(f.folder_path, f);
+      }
+    });
+    return Array.from(map.values()).sort((a, b) =>
+      a.folder_path.localeCompare(b.folder_path)
+    );
+  }, [availableFolders]);
 
   const completedCount = queue.filter((i) => i.status === 'done').length;
-  const distinctFoldersList = availableFolders.filter((f) => f.folder_path !== '/');
+  const failedCount = queue.filter((i) => i.status === 'error').length;
+  const totalBytes = useMemo(
+    () => queue.reduce((sum, it) => sum + it.file.size, 0),
+    [queue]
+  );
+  const isAllFinished =
+    hasStarted && !isUploading && queue.length > 0 && completedCount + failedCount === queue.length;
+
+  if (!isOpen) return null;
+
+  const currentLockedFolder = initialFolder && initialFolder !== 'All' ? initialFolder : null;
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="upload-modal glass-panel" onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop">
+      {/* Intentionally NO onClick on backdrop so accidental clicks outside never close the modal */}
+      <div className="modal-dialog upload-modal-container" onClick={(e) => e.stopPropagation()}>
+        {/* Hidden inputs for Files and Folders */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          style={{ display: 'none' }}
+          onChange={handleFileChange}
+          accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.txt,.zip,.heic,.HEIC,.raw"
+        />
+        <input
+          ref={folderInputRef}
+          type="file"
+          multiple
+          style={{ display: 'none' }}
+          onChange={handleFolderChange}
+          {...({ webkitdirectory: '', directory: '' } as any)}
+        />
+
         {/* Modal Header */}
         <div className="upload-modal-header">
-          <div>
-            <h2 className="modal-title">AWS S3 Vault Upload</h2>
+          <div className="modal-title-group">
+            <h3 className="modal-title">AWS S3 Vault Upload</h3>
             <p className="modal-desc">
-              Direct parallel multi-part streaming to S3 bucket <strong>wormhole-vault</strong>.
+              Parallel direct streaming to AWS S3 bucket.
             </p>
           </div>
-          <button onClick={onClose} className="btn-icon" disabled={isUploading}>
-            <X size={18} />
+          <button
+            onClick={handleAttemptClose}
+            className="modal-close-btn"
+            title="Close"
+          >
+            <X size={20} />
           </button>
         </div>
 
-        {/* Destination Folder Indicator */}
-        {destinationFolder !== '/' && !isChangingFolder ? (
-          <div className="upload-target-locked-banner glass-pill">
+
+        {/* Destination Folder Selector / Locked Target Badge */}
+        {currentLockedFolder && !isChangingFolder ? (
+          <div className="folder-selection-panel target-folder-locked-banner">
             <div className="target-locked-info">
-              <div className="target-locked-icon">
-                <FolderCheck size={18} className="text-accent" />
-              </div>
-              <div className="target-locked-texts">
+              <FolderCheck size={18} className="text-accent" />
+              <div className="target-locked-text">
                 <span className="target-locked-label">Uploading directly into folder:</span>
-                <span className="target-locked-name">{destinationFolder}</span>
+                <strong className="target-locked-name">{currentLockedFolder}</strong>
               </div>
             </div>
-            <button
-              type="button"
-              className="btn-change-target"
-              onClick={() => setIsChangingFolder(true)}
-              disabled={isUploading}
-              title="Change destination folder"
-            >
-              Change folder
-            </button>
+            {!isUploading && (
+              <button
+                type="button"
+                className="btn-change-target-folder"
+                onClick={() => setIsChangingFolder(true)}
+              >
+                Change folder
+              </button>
+            )}
           </div>
         ) : (
-          <div className="upload-folder-config">
-            <div className="folder-config-label">
-              <Folder size={16} className="text-accent mr-1" />
-              <span>Destination Folder:</span>
-            </div>
-            <div className="folder-config-controls">
+          <div className="folder-selection-panel">
+            <div className="folder-selection-inner">
+              <div className="folder-icon-tag">
+                <Folder size={16} className="text-secondary" />
+                <span className="folder-label">Destination Folder:</span>
+              </div>
+
               {!isCustomFolder ? (
                 <div className="folder-select-row">
                   <select
@@ -438,76 +544,99 @@ export const UploadModal: React.FC<UploadModalProps> = ({
           </div>
         )}
 
-        {/* Drop Zone & File/Folder Pickers */}
-        <div
-          className={`dropzone ${dragActive ? 'dropzone-active' : ''}`}
-          onDragEnter={handleDrag}
-          onDragLeave={handleDrag}
-          onDragOver={handleDrag}
-          onDrop={handleDrop}
-        >
-          {/* Hidden inputs for Files and Folders */}
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            style={{ display: 'none' }}
-            onChange={handleFileChange}
-            accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.txt,.zip,.heic,.HEIC,.raw"
-          />
-          <input
-            ref={folderInputRef}
-            type="file"
-            multiple
-            style={{ display: 'none' }}
-            onChange={handleFolderChange}
-            {...({ webkitdirectory: '', directory: '' } as any)}
-          />
+        {/* --- DYNAMIC SECTION: Dropzone vs Compact Queue Bar --- */}
+        {queue.length === 0 ? (
+          /* Dropzone shown when queue is empty */
+          <div
+            className={`dropzone ${dragActive ? 'dropzone-active' : ''}`}
+            onDragEnter={handleDrag}
+            onDragLeave={handleDrag}
+            onDragOver={handleDrag}
+            onDrop={handleDrop}
+          >
+            <div className="dropzone-content">
+              <div className="dropzone-icon-circle pulse-glow">
+                <UploadCloud size={34} className="text-accent" />
+              </div>
+              <p className="dropzone-prompt">
+                Drag & drop files or folders here, or choose an upload option
+              </p>
 
-          <div className="dropzone-content">
-            <div className="dropzone-icon-circle pulse-glow">
-              <UploadCloud size={34} className="text-accent" />
+              <div className="dropzone-buttons-row">
+                <button
+                  type="button"
+                  className="btn-dropzone-action"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    fileInputRef.current?.click();
+                  }}
+                  disabled={isUploading}
+                >
+                  <ImageIcon size={15} />
+                  <span>Browse Files</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="btn-dropzone-action btn-dropzone-folder"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    folderInputRef.current?.click();
+                  }}
+                  disabled={isUploading}
+                >
+                  <FolderUp size={15} />
+                  <span>Upload Entire Folder</span>
+                </button>
+              </div>
+
+              <p className="dropzone-hint">
+                Supports S3 multipart streaming, large 4K videos up to 5 TB, and recursive directory trees.
+              </p>
             </div>
-            <p className="dropzone-prompt">
-              Drag & drop files or folders here, or choose an upload option
-            </p>
-
-            <div className="dropzone-buttons-row">
-              <button
-                type="button"
-                className="btn-dropzone-action"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  fileInputRef.current?.click();
-                }}
-                disabled={isUploading}
-              >
-                <ImageIcon size={15} />
-                <span>Browse Files</span>
-              </button>
-
-              <button
-                type="button"
-                className="btn-dropzone-action btn-dropzone-folder"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  folderInputRef.current?.click();
-                }}
-                disabled={isUploading}
-              >
-                <FolderUp size={15} />
-                <span>Upload Entire Folder</span>
-              </button>
-            </div>
-
-            <p className="dropzone-hint">
-              Supports parallel syncing, HEIC preview decoding, RAW photos, 4K videos, and recursive directories.
-            </p>
           </div>
-        </div>
+        ) : (
+          /* Sleek compact bar when files are selected: Hides large dropzone as requested! */
+          <div className="queue-summary-bar glass-pill">
+            <div className="queue-summary-left">
+              <FolderCheck size={18} className="text-accent" />
+              <span className="queue-summary-text">
+                <strong>{queue.length} files selected</strong> ({formatBytes(totalBytes)})
+              </span>
+            </div>
+            {!isUploading && !isAllFinished && (
+              <div className="queue-summary-actions">
+                <button
+                  type="button"
+                  className="btn-summary-action"
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Add more files to queue"
+                >
+                  <Plus size={14} /> Add Files
+                </button>
+                <button
+                  type="button"
+                  className="btn-summary-action"
+                  onClick={() => folderInputRef.current?.click()}
+                  title="Add another folder"
+                >
+                  <FolderUp size={14} /> Add Folder
+                </button>
+                <button
+                  type="button"
+                  className="btn-summary-action btn-summary-clear"
+                  onClick={() => setQueue([])}
+                  title="Clear selected queue"
+                >
+                  <Trash2 size={14} /> Clear
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
-        {/* Optional Metadata Inputs */}
-        {queue.length > 0 && (
+        {/* Optional Metadata Inputs (only if not finished) */}
+        {queue.length > 0 && !isAllFinished && (
           <div className="upload-meta-inputs">
             <div className="meta-field">
               <label className="meta-label">Caption (optional):</label>
@@ -523,46 +652,68 @@ export const UploadModal: React.FC<UploadModalProps> = ({
 
             <div className="meta-field">
               <label className="meta-label">Tags (comma separated):</label>
-              <div className="tag-input-wrap">
-                <Tag size={14} className="tag-icon" />
+              <div className="meta-input-icon-wrap">
+                <Tag size={14} className="meta-input-icon" />
                 <input
                   type="text"
                   placeholder="e.g. travel, family, drone"
                   value={globalTags}
                   onChange={(e) => setGlobalTags(e.target.value)}
                   disabled={isUploading}
-                  className="meta-input tag-field"
+                  className="meta-input with-icon"
                 />
               </div>
             </div>
           </div>
         )}
 
-        {/* Selected Files Queue */}
+        {/* Completion Status Banners */}
+        {isAllFinished && (
+          failedCount === 0 ? (
+            <div className="upload-finish-banner upload-success-banner glass-pill">
+              <CheckCircle2 size={24} className="text-emerald-400 flex-shrink-0" />
+              <div className="banner-text-group">
+                <h4 className="banner-heading">All Files Uploaded Successfully!</h4>
+                <p className="banner-sub">
+                  All {completedCount} files ({formatBytes(totalBytes)}) have been safely stored in your Vault.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="upload-finish-banner upload-warning-banner glass-pill">
+              <AlertCircle size={24} className="text-amber-400 flex-shrink-0" />
+              <div className="banner-text-group">
+                <h4 className="banner-heading">{completedCount} Uploaded, {failedCount} Failed</h4>
+                <p className="banner-sub">
+                  Some files could not be uploaded. You can retry the failed files below.
+                </p>
+              </div>
+            </div>
+          )
+        )}
+
+        {/* Selected Files Queue List */}
         {queue.length > 0 && (
-          <div className="upload-queue-container">
-            <div className="queue-header-row">
-              <span className="queue-title">
-                Queue ({queue.length} files •{' '}
-                {formatBytes(queue.reduce((acc, curr) => acc + curr.file.size, 0))})
+          <div className="upload-queue-section">
+            <div className="queue-header">
+              <span className="queue-title">Selected Files ({queue.length})</span>
+              <span className="queue-success-count">
+                {completedCount} of {queue.length} completed
               </span>
-              {completedCount > 0 && (
-                <span className="queue-success-count">
-                  {completedCount} of {queue.length} completed
-                </span>
-              )}
             </div>
 
-            <div className="queue-list">
+            <div className="queue-list smooth-scroll">
               {queue.map((item) => {
-                const isImg = item.file.type.startsWith('image/') || isHeicFile(item.file.name);
+                const isHeic = isHeicFile(item.file.name);
+                const isImg = item.file.type.startsWith('image/') || isHeic;
                 const isVid = item.file.type.startsWith('video/');
+                const isLarge = item.file.size > 100 * 1024 * 1024;
 
                 return (
                   <div key={item.id} className="queue-item glass-pill">
                     {/* Item Thumbnail */}
                     <div className="queue-thumb-wrap">
-                      {isImg && item.previewUrl ? (
+                      {item.previewUrl ? (
                         <img
                           src={item.previewUrl}
                           alt="preview"
@@ -571,6 +722,10 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                       ) : isVid ? (
                         <div className="queue-icon-box">
                           <Film size={18} className="text-accent" />
+                        </div>
+                      ) : isHeic ? (
+                        <div className="queue-icon-box heic-badge-box">
+                          <span className="heic-badge-text">HEIC</span>
                         </div>
                       ) : isImg ? (
                         <div className="queue-icon-box">
@@ -591,8 +746,16 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                             {item.file.name}
                           </span>
                           {getEffectiveFolderForItem(item) !== '/' && (
-                            <span className="queue-folder-tag" title={`Target: ${getEffectiveFolderForItem(item)}`}>
+                            <span
+                              className="queue-folder-tag"
+                              title={`Target: ${getEffectiveFolderForItem(item)}`}
+                            >
                               📁 {getEffectiveFolderForItem(item)}
+                            </span>
+                          )}
+                          {isLarge && (
+                            <span className="queue-large-tag">
+                              S3 Multipart
                             </span>
                           )}
                         </div>
@@ -618,8 +781,11 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                         <span className="queue-status-text">
                           {item.status === 'queued' && 'Ready to upload'}
                           {item.status === 'presigning' && 'Requesting S3 Presigned URL...'}
-                          {item.status === 'uploading' && `Direct uploading to S3: ${item.progress}%`}
-                          {item.status === 'completing' && 'Saving metadata...'}
+                          {item.status === 'uploading' &&
+                            (isLarge
+                              ? `S3 Multipart Uploading: ${item.progress}%`
+                              : `Direct uploading to S3: ${item.progress}%`)}
+                          {item.status === 'completing' && 'Finalizing metadata...'}
                           {item.status === 'done' && 'Uploaded to S3'}
                           {item.status === 'error' && (
                             <span className="text-rose-400 flex items-center gap-1">
@@ -658,38 +824,90 @@ export const UploadModal: React.FC<UploadModalProps> = ({
           </div>
         )}
 
-        {/* Modal Footer */}
+        {/* Modal Footer (State Machine) */}
         <div className="upload-modal-footer">
-          <button
-            onClick={onClose}
-            className="btn btn-secondary"
-            disabled={isUploading}
-          >
-            {completedCount === queue.length && queue.length > 0 ? 'Close' : 'Cancel'}
-          </button>
+          {isAllFinished ? (
+            /* Finished State: Clear primary "Done" or "Retry" */
+            failedCount === 0 ? (
+              <button
+                onClick={onClose}
+                className="btn btn-primary btn-full-width"
+              >
+                Done / Close Window
+              </button>
+            ) : (
+              <>
+                <button onClick={onClose} className="btn btn-secondary">
+                  Close Window
+                </button>
+                <button onClick={retryFailedUploads} className="btn btn-primary">
+                  <RotateCw size={15} /> Retry Failed ({failedCount})
+                </button>
+              </>
+            )
+          ) : (
+            /* Pre-upload / Uploading State */
+            <>
+              <button
+                onClick={handleAttemptClose}
+                className="btn btn-secondary"
+              >
+                {isUploading ? 'Cancel Upload' : 'Cancel'}
+              </button>
 
-          {queue.length > 0 && completedCount < queue.length && (
-            <button
-              onClick={startUpload}
-              className="btn btn-primary pulse-glow"
-              disabled={isUploading}
-            >
-              {isUploading ? (
-                <>
-                  <Loader2 size={16} className="spin-anim" />
-                  <span>Parallel Uploading ({completedCount}/{queue.length})...</span>
-                </>
-              ) : (
-                <>
-                  <UploadCloud size={16} />
-                  <span>
-                    Upload {queue.length} {queue.length === 1 ? 'File' : 'Files'} to {destinationFolder === '/' ? 'Vault' : `"${destinationFolder}"`}
-                  </span>
-                </>
+              {queue.length > 0 && (
+                <button
+                  onClick={() => startUpload()}
+                  className="btn btn-primary pulse-glow"
+                  disabled={isUploading}
+                >
+                  {isUploading ? (
+                    <>
+                      <Loader2 size={16} className="spin-anim" />
+                      <span>
+                        Uploading ({completedCount}/{queue.length})...
+                      </span>
+                    </>
+                  ) : (
+                    <span>
+                      Upload {queue.length} {queue.length === 1 ? 'File' : 'Files'} to Vault
+                    </span>
+                  )}
+                </button>
               )}
-            </button>
+            </>
           )}
         </div>
+
+        {/* Safe Exit Confirmation Overlay */}
+        {showCloseConfirm && (
+          <div className="close-confirm-overlay glass-panel">
+            <div className="close-confirm-content">
+              <AlertTriangle size={36} className="text-amber-400" />
+              <h4 className="confirm-title">Upload in Progress!</h4>
+              <p className="confirm-desc">
+                Files are currently uploading to S3. If you close this window now, the remaining{' '}
+                <strong>{queue.length - completedCount} files</strong> will not be uploaded.
+              </p>
+              <div className="confirm-buttons-row">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setShowCloseConfirm(false)}
+                >
+                  Keep Window Open
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={handleConfirmCancelAndClose}
+                >
+                  Stop Uploads & Close
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

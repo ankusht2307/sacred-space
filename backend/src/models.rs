@@ -124,6 +124,60 @@ pub struct StorageStats {
     pub folders_count: i64,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct InitiateMultipartRequest {
+    pub filename: String,
+    pub mime_type: Option<String>,
+    pub size_bytes: i64,
+    pub folder_path: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InitiateMultipartResponse {
+    pub upload_id: Uuid,
+    pub s3_key: String,
+    pub s3_bucket: String,
+    pub s3_upload_id: String,
+    pub part_size_bytes: u64,
+    pub total_parts: u32,
+    pub folder_path: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PresignPartRequest {
+    pub upload_id: Uuid,
+    pub part_number: i32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PresignPartResponse {
+    pub presigned_url: String,
+    pub part_number: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompletedPartItem {
+    pub part_number: i32,
+    pub etag: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CompleteMultipartRequest {
+    pub upload_id: Uuid,
+    pub parts: Vec<CompletedPartItem>,
+    pub caption: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub duration_seconds: Option<f32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AbortMultipartRequest {
+    pub upload_id: Uuid,
+}
+
+
 pub fn detect_media_type(mime: &str, filename: &str) -> String {
     let lower_mime = mime.to_lowercase();
     let lower_name = filename.to_lowercase();

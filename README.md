@@ -143,11 +143,41 @@ Launch PostgreSQL (via Docker) and both dev servers (Axum + Vite) with a single 
   - **Frontend UI**: [http://localhost:5173](http://localhost:5173)
   - **Backend API**: [http://localhost:4000](http://localhost:4000)
 - 🛑 **Graceful Shutdown**: Press `Ctrl+C` at any time to cleanly stop all server processes.
+- 🛡️ **Race-Free Sequential Boot**: Polls backend `http://localhost:4000/health` before starting Vite, ensuring zero proxy `ECONNREFUSED` errors.
+
+---
+
+### 🛠️ Developer Scripts Reference
+
+| Command | File Path | Description |
+| :--- | :--- | :--- |
+| **`./create-harness`** | [`scripts/create-harness.sh`](file:///Users/ankushthakur/git/projects/wormhole/scripts/create-harness.sh) | Complete 1-step environment setup: validates toolchains, installs Git hooks, generates `.env`, and installs backend & frontend dependencies. |
+| **`./run-all`** | [`scripts/run-all.sh`](file:///Users/ankushthakur/git/projects/wormhole/scripts/run-all.sh) | 1-step runner: checks dependencies, verifies Docker, starts PostgreSQL, syncs S3 bucket to branch, boots backend, waits for health check, and starts frontend. |
+| **`setup-git-hooks`** | [`scripts/setup-git-hooks.sh`](file:///Users/ankushthakur/git/projects/wormhole/scripts/setup-git-hooks.sh) | Installs the `post-checkout` hook into `.git/hooks/` to automate bucket switching. |
+| **`post-checkout`** | [`scripts/post-checkout`](file:///Users/ankushthakur/git/projects/wormhole/scripts/post-checkout) | Automatically toggles `AWS_S3_BUCKET` in `.env` between `wormhole-vault` (on `main`) and `wormhole-vault-dev` (on `develop`). |
+
+#### Built-in Guardrails & Error Reporting
+
+The runner script includes smart guardrails so you never hit cryptic crashes:
+- **Missing `.env` or `node_modules`**:
+  ```text
+  ❌ Frontend dependencies are missing (web/node_modules not found)!
+     Please run the setup harness first: ./create-harness
+  ```
+- **Docker Daemon Inactive**:
+  ```text
+  ❌ Docker daemon is NOT running!
+     Please start Docker Desktop on your machine and rerun this script:
+     open -a Docker (on macOS) or start the Docker service.
+  ```
+- **Port Conflicts**:
+  Automatically identifies and kills any orphaned processes on port `4000` or `5173` before starting fresh instances.
 
 ---
 
 ### Manual Setup (Alternative)
-If you prefer running steps manually:
+If you prefer running individual steps manually:
+
 
 
 Launch PostgreSQL using Docker Compose:

@@ -1,14 +1,17 @@
 use crate::config::Config;
 use crate::error::AppError;
 use crate::models::{
-    detect_media_type, CompleteUploadRequest, CreateUploadRequest, CreateUploadResponse, MediaItem,
-    MediaItemResponse,
+    detect_media_type, AbortMultipartRequest, CompleteMultipartRequest, CompleteUploadRequest,
+    CreateUploadRequest, CreateUploadResponse, InitiateMultipartRequest,
+    InitiateMultipartResponse, MediaItem, MediaItemResponse, PresignPartRequest,
+    PresignPartResponse,
 };
 use crate::s3::S3Storage;
 use axum::{extract::State, Json};
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
+
 
 #[derive(Clone)]
 pub struct AppState {
@@ -105,6 +108,14 @@ pub async fn presign_upload(
     .execute(&state.db)
     .await?;
 
+    tracing::info!(
+        "📥 Presigned upload: '{}' ({:.2} MB) in folder '{}' [S3 Key: {}]",
+        payload.filename,
+        payload.size_bytes as f64 / (1024.0 * 1024.0),
+        folder_path,
+        s3_key
+    );
+
     Ok(Json(CreateUploadResponse {
         upload_id,
         s3_key,
@@ -153,6 +164,25 @@ pub async fn complete_upload(
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| AppError::NotFound("Upload not found".to_string()))?;
+
+    let total_count: i64 = sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM media_items WHERE s3_bucket = $1 AND upload_status = 'completed'",
+        state.s3.bucket
+    )
+    .fetch_one(&state.db)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(0);
+
+
+    tracing::info!(
+        "✅ Upload Completed: '{}' ({:.2} MB) in folder '{}' [Total Vault Items: {}]",
+        item.filename,
+        item.size_bytes as f64 / (1024.0 * 1024.0),
+        item.folder_path,
+        total_count
+    );
 
     let download_url = state
         .s3
@@ -333,6 +363,271 @@ pub async fn direct_upload(
         download_url,
         stream_url,
     }))
+}
+
+/// POST /api/uploads/multipart/initiate
+/// Initiates S3 multipart upload for large files (> 5 GB or multi-gigabyte media)
+pub async fn initiate_multipart_upload(
+    State(state): State<AppState>,
+    Json(payload): Json<InitiateMultipartRequest>,
+) -> Result<Json<InitiateMultipartResponse>, AppError> {
+    if payload.filename.trim().is_empty() {
+        return Err(AppError::BadRequest("Filename cannot be empty".to_string()));
+    }
+
+    if payload.size_bytes <= 0 {
+        return Err(AppError::BadRequest("Size must be greater than 0".to_string()));
+    }
+
+    let upload_id = Uuid::new_v4();
+    let sanitized_name = sanitize_filename(&payload.filename);
+    let folder_path = normalize_folder_path(payload.folder_path.as_deref());
+    let s3_key = if folder_path == "/" {
+        format!("media/{}/{}", upload_id, sanitized_name)
+    } else {
+        format!("{}/{}/{}", folder_path, upload_id, sanitized_name)
+    };
+
+    let mime_type = payload.mime_type.unwrap_or_else(|| {
+        mime_guess::from_path(&payload.filename)
+            .first_or_octet_stream()
+            .to_string()
+    });
+
+    let media_type = detect_media_type(&mime_type, &payload.filename);
+
+    // Call S3 to initiate multipart upload
+    let s3_upload_id = state
+        .s3
+        .create_multipart_upload(&s3_key, &mime_type)
+        .await?;
+
+    // Standard part size: 50 MB
+    let part_size_bytes = 50 * 1024 * 1024;
+    let total_parts = ((payload.size_bytes as f64) / (part_size_bytes as f64)).ceil() as u32;
+
+    // Record in database with s3_upload_id
+    sqlx::query!(
+        r#"
+        INSERT INTO media_items (
+            id, filename, s3_key, s3_bucket, mime_type, size_bytes, media_type, upload_status, folder_path, s3_upload_id
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9)
+        "#,
+        upload_id,
+        payload.filename,
+        s3_key,
+        state.s3.bucket,
+        mime_type,
+        payload.size_bytes,
+        media_type,
+        folder_path,
+        s3_upload_id
+    )
+    .execute(&state.db)
+    .await?;
+
+    tracing::info!(
+        "📦 [Multipart Initiated] '{}' ({:.2} GB, {} parts of {} MB) -> S3 Key: '{}'",
+        payload.filename,
+        payload.size_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+        total_parts,
+        part_size_bytes / (1024 * 1024),
+        s3_key
+    );
+
+    Ok(Json(InitiateMultipartResponse {
+        upload_id,
+        s3_key,
+        s3_bucket: state.s3.bucket.clone(),
+        s3_upload_id,
+        part_size_bytes,
+        total_parts,
+        folder_path,
+    }))
+}
+
+/// POST /api/uploads/multipart/part-url
+/// Returns a presigned PUT URL for a specific part number
+pub async fn presign_multipart_part(
+    State(state): State<AppState>,
+    Json(payload): Json<PresignPartRequest>,
+) -> Result<Json<PresignPartResponse>, AppError> {
+    if payload.part_number < 1 || payload.part_number > 10000 {
+        return Err(AppError::BadRequest("Part number must be between 1 and 10000".to_string()));
+    }
+
+    let record = sqlx::query!(
+        "SELECT s3_key, s3_upload_id, filename FROM media_items WHERE id = $1 AND s3_bucket = $2",
+        payload.upload_id,
+        state.s3.bucket
+    )
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Upload not found".to_string()))?;
+
+    let s3_upload_id = record
+        .s3_upload_id
+        .ok_or_else(|| AppError::BadRequest("Item is not a multipart upload".to_string()))?;
+
+    let expiry_secs = state.config.presigned_upload_expiry_secs;
+    let presigned_url = state
+        .s3
+        .generate_presigned_part_url(&record.s3_key, &s3_upload_id, payload.part_number, expiry_secs)
+        .await?;
+
+    Ok(Json(PresignPartResponse {
+        presigned_url,
+        part_number: payload.part_number,
+    }))
+}
+
+/// POST /api/uploads/multipart/complete
+/// Assembles all parts in S3, marks upload completed, and records metadata
+pub async fn complete_multipart_upload(
+    State(state): State<AppState>,
+    Json(payload): Json<CompleteMultipartRequest>,
+) -> Result<Json<MediaItemResponse>, AppError> {
+    let record = sqlx::query!(
+        "SELECT s3_key, s3_upload_id, filename, size_bytes, folder_path FROM media_items WHERE id = $1 AND s3_bucket = $2",
+        payload.upload_id,
+        state.s3.bucket
+    )
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Upload not found".to_string()))?;
+
+    let s3_upload_id = record
+        .s3_upload_id
+        .ok_or_else(|| AppError::BadRequest("Item is not a multipart upload".to_string()))?;
+
+    let parts: Vec<(i32, String)> = payload
+        .parts
+        .into_iter()
+        .map(|p| (p.part_number, p.etag))
+        .collect();
+
+    // Call S3 to complete multipart assembly
+    let final_etag = state
+        .s3
+        .complete_multipart_upload(&record.s3_key, &s3_upload_id, parts)
+        .await?;
+
+    let tags = payload.tags.unwrap_or_default();
+
+    let item = sqlx::query_as!(
+        MediaItem,
+        r#"
+        UPDATE media_items
+        SET
+            upload_status = 'completed',
+            etag = COALESCE($2, etag),
+            width = COALESCE($3, width),
+            height = COALESCE($4, height),
+            duration_seconds = COALESCE($5, duration_seconds),
+            caption = COALESCE($6, caption),
+            tags = $7,
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING
+            id, filename, s3_key, s3_bucket, mime_type, size_bytes, etag,
+            media_type, width, height, duration_seconds, caption,
+            tags, is_favorite, upload_status, folder_path, created_at, updated_at
+        "#,
+        payload.upload_id,
+        final_etag,
+        payload.width,
+        payload.height,
+        payload.duration_seconds,
+        payload.caption,
+        &tags[..],
+    )
+    .fetch_one(&state.db)
+    .await?;
+
+    let total_count: i64 = sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM media_items WHERE s3_bucket = $1 AND upload_status = 'completed'",
+        state.s3.bucket
+    )
+    .fetch_one(&state.db)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(0);
+
+
+    tracing::info!(
+        "🎉 [Multipart Complete] '{}' ({:.2} GB) stored in folder '{}' [Total Vault Items: {}]",
+        item.filename,
+        item.size_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+        item.folder_path,
+        total_count
+    );
+
+    let download_url = state
+        .s3
+        .generate_presigned_download_url(
+            &item.s3_key,
+            &item.filename,
+            state.config.presigned_download_expiry_secs,
+        )
+        .await?;
+
+    let stream_url = state
+        .s3
+        .generate_presigned_view_url(
+            &item.s3_key,
+            &item.filename,
+            state.config.presigned_download_expiry_secs,
+        )
+        .await?;
+
+    Ok(Json(MediaItemResponse {
+        id: item.id,
+        filename: item.filename,
+        s3_key: item.s3_key,
+        mime_type: item.mime_type,
+        size_bytes: item.size_bytes,
+        media_type: item.media_type,
+        width: item.width,
+        height: item.height,
+        duration_seconds: item.duration_seconds,
+        caption: item.caption,
+        tags: item.tags,
+        is_favorite: item.is_favorite,
+        upload_status: item.upload_status,
+        folder_path: item.folder_path,
+        created_at: item.created_at,
+        updated_at: item.updated_at,
+        download_url,
+        stream_url,
+    }))
+}
+
+/// POST /api/uploads/multipart/abort
+/// Aborts multipart upload and removes pending DB record
+pub async fn abort_multipart_upload(
+    State(state): State<AppState>,
+    Json(payload): Json<AbortMultipartRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let record = sqlx::query!(
+        "SELECT s3_key, s3_upload_id FROM media_items WHERE id = $1 AND s3_bucket = $2",
+        payload.upload_id,
+        state.s3.bucket
+    )
+    .fetch_optional(&state.db)
+    .await?;
+
+    if let Some(r) = record {
+        if let Some(s3_upload_id) = r.s3_upload_id {
+            let _ = state.s3.abort_multipart_upload(&r.s3_key, &s3_upload_id).await;
+        }
+        let _ = sqlx::query!("DELETE FROM media_items WHERE id = $1", payload.upload_id)
+            .execute(&state.db)
+            .await;
+    }
+
+    Ok(Json(serde_json::json!({ "status": "aborted" })))
 }
 
 #[cfg(test)]

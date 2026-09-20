@@ -197,4 +197,110 @@ impl S3Storage {
 
         Ok(())
     }
+
+    /// Initiate an S3 multipart upload for large files (> 5 GB or multi-gigabyte videos)
+    pub async fn create_multipart_upload(
+        &self,
+        s3_key: &str,
+        mime_type: &str,
+    ) -> Result<String, AppError> {
+        let res = self
+            .client
+            .create_multipart_upload()
+            .bucket(&self.bucket)
+            .key(s3_key)
+            .content_type(mime_type)
+            .send()
+            .await
+            .map_err(|e| AppError::S3(format!("Failed to initiate S3 multipart upload: {}", e)))?;
+
+        let upload_id = res
+            .upload_id()
+            .ok_or_else(|| AppError::S3("No upload_id returned from S3".to_string()))?;
+
+        Ok(upload_id.to_string())
+    }
+
+    /// Generate a presigned PUT URL for a specific part in a multipart upload
+    pub async fn generate_presigned_part_url(
+        &self,
+        s3_key: &str,
+        upload_id: &str,
+        part_number: i32,
+        expires_in_secs: u64,
+    ) -> Result<String, AppError> {
+        let presigning_config = PresigningConfig::expires_in(Duration::from_secs(expires_in_secs))
+            .map_err(|e| AppError::Internal(format!("Invalid presigning config: {}", e)))?;
+
+        let presigned_req = self
+            .client
+            .upload_part()
+            .bucket(&self.bucket)
+            .key(s3_key)
+            .upload_id(upload_id)
+            .part_number(part_number)
+            .presigned(presigning_config)
+            .await
+            .map_err(|e| AppError::S3(format!("Failed to generate part upload URL: {}", e)))?;
+
+        Ok(presigned_req.uri().to_string())
+    }
+
+    /// Complete an S3 multipart upload
+    pub async fn complete_multipart_upload(
+        &self,
+        s3_key: &str,
+        upload_id: &str,
+        parts: Vec<(i32, String)>,
+    ) -> Result<Option<String>, AppError> {
+        use aws_sdk_s3::types::{CompletedMultipartUpload, CompletedPart};
+
+        let mut completed_parts: Vec<CompletedPart> = parts
+            .into_iter()
+            .map(|(part_num, etag)| {
+                CompletedPart::builder()
+                    .part_number(part_num)
+                    .e_tag(etag)
+                    .build()
+            })
+            .collect();
+
+        completed_parts.sort_by_key(|p| p.part_number());
+
+        let multipart_upload = CompletedMultipartUpload::builder()
+            .set_parts(Some(completed_parts))
+            .build();
+
+        let res = self
+            .client
+            .complete_multipart_upload()
+            .bucket(&self.bucket)
+            .key(s3_key)
+            .upload_id(upload_id)
+            .multipart_upload(multipart_upload)
+            .send()
+            .await
+            .map_err(|e| AppError::S3(format!("Failed to complete S3 multipart upload: {}", e)))?;
+
+        Ok(res.e_tag().map(|s| s.to_string()))
+    }
+
+    /// Abort an S3 multipart upload
+    pub async fn abort_multipart_upload(
+        &self,
+        s3_key: &str,
+        upload_id: &str,
+    ) -> Result<(), AppError> {
+        self.client
+            .abort_multipart_upload()
+            .bucket(&self.bucket)
+            .key(s3_key)
+            .upload_id(upload_id)
+            .send()
+            .await
+            .map_err(|e| AppError::S3(format!("Failed to abort S3 multipart upload: {}", e)))?;
+
+        Ok(())
+    }
 }
+
