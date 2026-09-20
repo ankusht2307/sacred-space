@@ -103,6 +103,8 @@ describe('File Explorer Navigation & Components', () => {
       folder_path: 'summer_trip',
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
+      download_url: 'http://example.com/beach.jpg',
+      stream_url: 'http://example.com/beach.jpg',
     };
 
     render(

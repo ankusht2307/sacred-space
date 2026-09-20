@@ -490,9 +490,9 @@ pub async fn delete_folder(
     })))
 }
 
-/// GET /api/media/:id/stream
-/// Streams the media file directly to the client (useful for browsers / video players)
-pub async fn stream_media(
+/// GET /api/media/:id/preview
+/// Returns a browser-renderable image preview (automatically converting HEIC/HEIF to JPEG and caching it).
+pub async fn preview_media(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<axum::response::Response, AppError> {
@@ -511,6 +511,86 @@ pub async fn stream_media(
     .await?
     .ok_or_else(|| AppError::NotFound("Media not found".to_string()))?;
 
+    let lower_name = item.filename.to_lowercase();
+    let is_heic = lower_name.ends_with(".heic")
+        || lower_name.ends_with(".heif")
+        || item.mime_type.to_lowercase().contains("heic")
+        || item.mime_type.to_lowercase().contains("heif");
+
+    if is_heic {
+        let cache_dir = std::path::Path::new(".cache").join("previews");
+        if let Err(e) = tokio::fs::create_dir_all(&cache_dir).await {
+            tracing::warn!("Failed to create preview cache dir: {:?}", e);
+        }
+        let cached_jpg = cache_dir.join(format!("{}.jpg", id));
+
+        if cached_jpg.exists() {
+            if let Ok(bytes) = tokio::fs::read(&cached_jpg).await {
+                return axum::response::Response::builder()
+                    .header(axum::http::header::CONTENT_TYPE, "image/jpeg")
+                    .header(axum::http::header::CACHE_CONTROL, "public, max-age=86400")
+                    .header(
+                        axum::http::header::CONTENT_DISPOSITION,
+                        format!("inline; filename=\"{}.jpg\"", item.filename),
+                    )
+                    .body(axum::body::Body::from(bytes))
+                    .map_err(|e| AppError::Internal(format!("Failed to build response: {}", e)));
+            }
+        }
+
+        // Fetch original from S3
+        let (raw_bytes, _) = state.s3.get_object_bytes(&item.s3_key).await?;
+
+        // Write temporary heic file
+        let temp_heic = cache_dir.join(format!("{}.heic", id));
+        if let Ok(_) = tokio::fs::write(&temp_heic, &raw_bytes).await {
+            // Try sips first (macOS native)
+            let sips_res = tokio::process::Command::new("sips")
+                .arg("-s")
+                .arg("format")
+                .arg("jpeg")
+                .arg(&temp_heic)
+                .arg("--out")
+                .arg(&cached_jpg)
+                .status()
+                .await;
+
+            let converted = match sips_res {
+                Ok(status) if status.success() => true,
+                _ => {
+                    // Fallback to ffmpeg
+                    let ffmpeg_res = tokio::process::Command::new("ffmpeg")
+                        .arg("-y")
+                        .arg("-i")
+                        .arg(&temp_heic)
+                        .arg("-frames:v")
+                        .arg("1")
+                        .arg(&cached_jpg)
+                        .status()
+                        .await;
+                    matches!(ffmpeg_res, Ok(status) if status.success())
+                }
+            };
+
+            let _ = tokio::fs::remove_file(&temp_heic).await;
+
+            if converted && cached_jpg.exists() {
+                if let Ok(bytes) = tokio::fs::read(&cached_jpg).await {
+                    return axum::response::Response::builder()
+                        .header(axum::http::header::CONTENT_TYPE, "image/jpeg")
+                        .header(axum::http::header::CACHE_CONTROL, "public, max-age=86400")
+                        .header(
+                            axum::http::header::CONTENT_DISPOSITION,
+                            format!("inline; filename=\"{}.jpg\"", item.filename),
+                        )
+                        .body(axum::body::Body::from(bytes))
+                        .map_err(|e| AppError::Internal(format!("Failed to build response: {}", e)));
+                }
+            }
+        }
+    }
+
+    // Default: stream original file
     let (bytes, mime) = state.s3.get_object_bytes(&item.s3_key).await?;
 
     let response = axum::response::Response::builder()
@@ -524,6 +604,15 @@ pub async fn stream_media(
         .map_err(|e| AppError::Internal(format!("Failed to build response: {}", e)))?;
 
     Ok(response)
+}
+
+/// GET /api/media/:id/stream
+/// Streams the media file directly to the client (converting HEIC to JPEG)
+pub async fn stream_media(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<axum::response::Response, AppError> {
+    preview_media(State(state), Path(id)).await
 }
 
 /// GET /api/media/:id/download

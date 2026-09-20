@@ -49,6 +49,7 @@ pub fn create_router(state: AppState) -> Router {
                 .delete(media::delete_media),
         )
         .route("/api/media/:id/stream", get(media::stream_media))
+        .route("/api/media/:id/preview", get(media::preview_media))
         .route("/api/media/:id/download", get(media::download_media))
         .route("/api/stats", get(media::get_stats))
         .route("/api/folders", get(media::list_folders).delete(media::delete_folder))

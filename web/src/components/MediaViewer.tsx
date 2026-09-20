@@ -37,8 +37,10 @@ export const MediaViewer: React.FC<MediaViewerProps> = ({
   const [copiedLink, setCopiedLink] = useState(false);
 
   const isHeic = item ? isHeicFile(item.filename) : false;
-  const [heicPreviewUrl, setHeicPreviewUrl] = useState<string | null>(null);
-  const [heicLoading, setHeicLoading] = useState(isHeic);
+  const [heicPreviewUrl, setHeicPreviewUrl] = useState<string | null>(
+    item && isHeic ? `/api/media/${item.id}/preview` : null
+  );
+  const [heicLoading, setHeicLoading] = useState(false);
   const [imgError, setImgError] = useState(false);
 
   useEffect(() => {
@@ -47,15 +49,14 @@ export const MediaViewer: React.FC<MediaViewerProps> = ({
     setImgError(false);
 
     if (item && isHeic) {
-      setHeicLoading(true);
       convertHeicToJpegUrl(item.stream_url, item.id)
         .then((url) => {
           setHeicPreviewUrl(url);
           setHeicLoading(false);
         })
         .catch(() => {
+          setHeicPreviewUrl(`/api/media/${item.id}/preview`);
           setHeicLoading(false);
-          setImgError(true);
         });
     }
   }, [item, isHeic]);
@@ -122,7 +123,9 @@ export const MediaViewer: React.FC<MediaViewerProps> = ({
 
   const isImage = item.media_type === 'image';
   const isVideo = item.media_type === 'video';
-  const displayImageUrl = isHeic ? (heicPreviewUrl || undefined) : item.stream_url;
+  const displayImageUrl = isHeic
+    ? (heicPreviewUrl || (item ? `/api/media/${item.id}/preview` : undefined))
+    : item.stream_url;
 
   return (
     <div className="viewer-backdrop" onClick={onClose}>
@@ -147,9 +150,12 @@ export const MediaViewer: React.FC<MediaViewerProps> = ({
                   className="viewer-image"
                   onError={(e) => {
                     const target = e.currentTarget;
-                    const fallback = `/api/media/${item.id}/stream`;
-                    if (!target.src.endsWith(fallback)) {
-                      target.src = fallback;
+                    const previewPath = `/api/media/${item.id}/preview`;
+                    const streamPath = `/api/media/${item.id}/stream`;
+                    if (!target.src.endsWith(previewPath)) {
+                      target.src = previewPath;
+                    } else if (!target.src.endsWith(streamPath)) {
+                      target.src = streamPath;
                     } else {
                       setImgError(true);
                     }

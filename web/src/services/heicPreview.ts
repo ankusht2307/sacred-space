@@ -30,28 +30,63 @@ export async function convertHeicToJpegUrl(
 
     let blob: Blob;
     if (typeof source === 'string') {
-      const res = await fetch(source);
-      if (!res.ok) throw new Error(`HTTP ${res.status} fetching HEIC image`);
-      blob = await res.blob();
+      try {
+        const res = await fetch(source);
+        if (!res.ok) throw new Error(`HTTP ${res.status} fetching HEIC image`);
+        blob = await res.blob();
+      } catch (fetchErr) {
+        // If direct S3 fetch failed (e.g. CORS), fallback to backend preview
+        if (cacheKey) {
+          const fallbackRes = await fetch(`/api/media/${cacheKey}/preview`);
+          if (fallbackRes.ok) {
+            const fallbackBlob = await fallbackRes.blob();
+            const fallbackUrl = URL.createObjectURL(fallbackBlob);
+            previewCache.set(cacheKey, fallbackUrl);
+            return fallbackUrl;
+          }
+        }
+        throw fetchErr;
+      }
     } else {
       blob = source;
     }
 
-    const converted = await heic2any({
-      blob,
-      toType: 'image/jpeg',
-      quality: 0.85,
-    });
+    try {
+      const converted = await heic2any({
+        blob,
+        toType: 'image/jpeg',
+        quality: 0.85,
+      });
 
-    const singleBlob = Array.isArray(converted) ? converted[0] : converted;
-    const url = URL.createObjectURL(singleBlob);
+      const singleBlob = Array.isArray(converted) ? converted[0] : converted;
+      const url = URL.createObjectURL(singleBlob);
 
-    if (cacheKey) {
-      previewCache.set(cacheKey, url);
+      if (cacheKey) {
+        previewCache.set(cacheKey, url);
+      }
+      return url;
+    } catch (convErr) {
+      // If browser wasm decoder failed (e.g. ERR_LIBHEIF for modern Apple 10-bit HDR profiles),
+      // fetch high-quality transcode from backend native decoder
+      if (cacheKey) {
+        const fallbackRes = await fetch(`/api/media/${cacheKey}/preview`);
+        if (fallbackRes.ok) {
+          const fallbackBlob = await fallbackRes.blob();
+          const fallbackUrl = URL.createObjectURL(fallbackBlob);
+          previewCache.set(cacheKey, fallbackUrl);
+          return fallbackUrl;
+        }
+      }
+      throw convErr;
     }
-    return url;
-  } catch (err) {
-    console.warn('HEIC conversion failed:', err);
+  } catch (err: any) {
+    // If cacheKey is available, return direct backend preview URL as last resort
+    if (cacheKey) {
+      const fallbackUrl = `/api/media/${cacheKey}/preview`;
+      previewCache.set(cacheKey, fallbackUrl);
+      return fallbackUrl;
+    }
+    console.warn('HEIC conversion failed:', err?.message || err);
     throw err;
   }
 }

@@ -21,14 +21,15 @@ export const MediaCard: React.FC<MediaCardProps> = ({
   const isVideo = item.media_type === 'video';
   const isHeic = isHeicFile(item.filename);
 
-  const [heicPreviewUrl, setHeicPreviewUrl] = useState<string | null>(null);
-  const [heicLoading, setHeicLoading] = useState(isHeic);
+  const [heicPreviewUrl, setHeicPreviewUrl] = useState<string | null>(
+    isHeic ? `/api/media/${item.id}/preview` : null
+  );
+  const [heicLoading, setHeicLoading] = useState(false);
   const [imgError, setImgError] = useState(false);
 
   useEffect(() => {
     let active = true;
     if (isHeic) {
-      setHeicLoading(true);
       convertHeicToJpegUrl(item.stream_url, item.id)
         .then((url) => {
           if (active) {
@@ -38,8 +39,8 @@ export const MediaCard: React.FC<MediaCardProps> = ({
         })
         .catch(() => {
           if (active) {
+            setHeicPreviewUrl(`/api/media/${item.id}/preview`);
             setHeicLoading(false);
-            setImgError(true);
           }
         });
     }
@@ -49,7 +50,7 @@ export const MediaCard: React.FC<MediaCardProps> = ({
   }, [item.id, item.stream_url, isHeic]);
 
   const fileExt = item.filename.split('.').pop()?.toUpperCase() || 'FILE';
-  const displayImageUrl = isHeic ? (heicPreviewUrl || undefined) : item.stream_url;
+  const displayImageUrl = isHeic ? (heicPreviewUrl || `/api/media/${item.id}/preview`) : item.stream_url;
 
   return (
     <div className="media-card glass-panel" onClick={() => onSelect(item)}>
@@ -69,9 +70,12 @@ export const MediaCard: React.FC<MediaCardProps> = ({
               className="media-image"
               onError={(e) => {
                 const target = e.currentTarget;
-                const fallback = `/api/media/${item.id}/stream`;
-                if (!target.src.endsWith(fallback)) {
-                  target.src = fallback;
+                const previewFallback = `/api/media/${item.id}/preview`;
+                const streamFallback = `/api/media/${item.id}/stream`;
+                if (!target.src.endsWith(previewFallback)) {
+                  target.src = previewFallback;
+                } else if (!target.src.endsWith(streamFallback)) {
+                  target.src = streamFallback;
                 } else {
                   setImgError(true);
                 }
