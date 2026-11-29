@@ -3,14 +3,14 @@ use crate::handlers::media;
 use crate::handlers::upload::{self, AppState};
 use axum::{
     extract::DefaultBodyLimit,
-    http::{header, Method},
+    http::{header, HeaderValue, Method},
     response::IntoResponse,
     routing::{get, post},
     Json, Router,
 };
 use serde_json::json;
 use tower_http::compression::CompressionLayer;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
 async fn health_check() -> impl IntoResponse {
@@ -23,7 +23,7 @@ async fn health_check() -> impl IntoResponse {
 
 pub fn create_router(state: AppState) -> Router {
     let cors = CorsLayer::new()
-        .allow_origin(Any)
+        .allow_origin(HeaderValue::from_static("http://localhost:5173"))
         .allow_methods([
             Method::GET,
             Method::POST,
