@@ -19,7 +19,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
-    info!("Starting Wormhole S3 Personal Cloud Storage Backend...");
+    info!("Starting Sacred Space S3 Personal Cloud Storage Backend...");
 
     let config = Arc::new(Config::from_env());
 
@@ -48,7 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = routes::create_router(state);
 
     let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
-    info!("Wormhole API server listening on http://{}", addr);
+    info!("Sacred Space API server listening on http://{}", addr);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;

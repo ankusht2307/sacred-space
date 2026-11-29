@@ -60,7 +60,7 @@ func printJSON<T: Encodable>(_ object: T) {
 }
 
 // MARK: - Main Bridge Class
-class WormholeDeviceBridge: NSObject, ICDeviceBrowserDelegate, ICDeviceDelegate, ICCameraDeviceDelegate, ICCameraDeviceDownloadDelegate {
+class SacredSpaceDeviceBridge: NSObject, ICDeviceBrowserDelegate, ICDeviceDelegate, ICCameraDeviceDelegate, ICCameraDeviceDownloadDelegate {
     let command: String
     let targetFileName: String?
     let targetDestPath: String?
@@ -606,7 +606,7 @@ class WormholeDeviceBridge: NSObject, ICDeviceBrowserDelegate, ICDeviceDelegate,
 let args = CommandLine.arguments
 
 guard args.count >= 2 else {
-    print("Usage: wormhole-device-bridge <status|catalog|download|worker> [--name <filename>] [--dest <destPath>] [--dest-dir <destDir>]")
+    print("Usage: sacred-space-device-bridge <status|catalog|download|worker> [--name <filename>] [--dest <destPath>] [--dest-dir <destDir>]")
     exit(1)
 }
 
@@ -631,7 +631,7 @@ while idx < args.count {
     }
 }
 
-let bridge = WormholeDeviceBridge(
+let bridge = SacredSpaceDeviceBridge(
     command: command,
     targetFileName: nameArg,
     targetDestPath: destArg,

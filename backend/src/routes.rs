@@ -16,7 +16,7 @@ use tower_http::trace::TraceLayer;
 async fn health_check() -> impl IntoResponse {
     Json(json!({
         "status": "ok",
-        "service": "wormhole-api",
+        "service": "sacred-space-api",
         "version": env!("CARGO_PKG_VERSION")
     }))
 }

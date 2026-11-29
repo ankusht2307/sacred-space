@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# post-checkout hook for Wormhole
+# post-checkout hook for Sacred Space
 # Automatically switches AWS_S3_BUCKET in .env based on current branch
 # $3 is 1 if it's a branch checkout, 0 if it was a file checkout
 
@@ -21,13 +21,13 @@ if [ "$3" = "1" ]; then
         if [ "$CURRENT_BUCKET" != "$TARGET_BUCKET" ]; then
             sed -i.bak "s|^AWS_S3_BUCKET=.*|AWS_S3_BUCKET=${TARGET_BUCKET}|" "$ENV_FILE" && rm -f "${ENV_FILE}.bak"
             echo ""
-            echo "⚡ [Wormhole S3 Auto-Switch]"
+            echo "⚡ [Sacred Space S3 Auto-Switch]"
             echo "   ➜ Branch: '$BRANCH'"
             echo "   ➜ Automatically updated AWS_S3_BUCKET to '$TARGET_BUCKET' in .env"
             echo "   ⚠️  Note: If the backend server is running, restart it to load the new bucket configuration."
             echo ""
         else
-            echo "ℹ️  [Wormhole S3] Branch '$BRANCH' matches active bucket '$TARGET_BUCKET'."
+            echo "ℹ️  [Sacred Space S3] Branch '$BRANCH' matches active bucket '$TARGET_BUCKET'."
         fi
     fi
 fi

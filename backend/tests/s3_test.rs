@@ -10,7 +10,7 @@ async fn test_presigned_url_generation() {
         aws_region: "us-east-1".to_string(),
         aws_access_key_id: Some("AKIAIOSFODNN7EXAMPLE".to_string()),
         aws_secret_access_key: Some("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_string()),
-        aws_s3_bucket: "wormhole-test-bucket".to_string(),
+        aws_s3_bucket: "sacred-space-test-bucket".to_string(),
         aws_endpoint_url: None,
         presigned_upload_expiry_secs: 900,
         presigned_download_expiry_secs: 3600,
@@ -25,7 +25,7 @@ async fn test_presigned_url_generation() {
         .await
         .expect("Should generate presigned upload URL");
 
-    assert!(upload_url.contains("wormhole-test-bucket"));
+    assert!(upload_url.contains("sacred-space-test-bucket"));
     assert!(upload_url.contains("X-Amz-Signature"));
     assert!(upload_url.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256"));
     assert!(upload_url.contains("X-Amz-Expires=900"));
@@ -36,7 +36,7 @@ async fn test_presigned_url_generation() {
         .await
         .expect("Should generate presigned view URL");
 
-    assert!(view_url.contains("wormhole-test-bucket"));
+    assert!(view_url.contains("sacred-space-test-bucket"));
     assert!(view_url.contains("inline"));
     assert!(view_url.contains("X-Amz-Signature"));
     assert!(view_url.contains("X-Amz-Expires=3600"));
@@ -47,7 +47,7 @@ async fn test_presigned_url_generation() {
         .await
         .expect("Should generate presigned download URL");
 
-    assert!(download_url.contains("wormhole-test-bucket"));
+    assert!(download_url.contains("sacred-space-test-bucket"));
     assert!(download_url.contains("attachment"));
     assert!(download_url.contains("X-Amz-Signature"));
 }

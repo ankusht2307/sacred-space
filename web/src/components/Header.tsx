@@ -29,14 +29,14 @@ export const Header: React.FC<HeaderProps> = ({
               onBackToVault();
             }
           }}
-          title={isStudioView ? 'Return to Vault Explorer' : 'Wormhole Vault'}
+          title={isStudioView ? 'Return to Vault Explorer' : 'Sacred Space Vault'}
         >
           <div className="logo-icon-wrapper">
             <Sparkles className="logo-icon" size={22} />
           </div>
           <div>
             <div className="logo-title-row">
-              <h1 className="logo-title">WORMHOLE</h1>
+              <h1 className="logo-title">SACRED SPACE</h1>
               <span className="badge-s3">
                 <Cloud size={12} /> AWS S3
               </span>

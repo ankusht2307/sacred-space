@@ -64,7 +64,7 @@ async function main() {
 
     const screenshotData = await cdp.send('Page.captureScreenshot', { format: 'png' });
     const screenshotBuffer = Buffer.from(screenshotData.data, 'base64');
-    const artifactPath = '/Users/ankushthakur/.gemini/antigravity-ide/brain/60f6aede-0108-4520-9ef7-40754166c9ff/scratch/wormhole_folders_dashboard.png';
+    const artifactPath = '/Users/ankushthakur/.gemini/antigravity-ide/brain/60f6aede-0108-4520-9ef7-40754166c9ff/scratch/sacred_space_folders_dashboard.png';
     await fs.writeFile(artifactPath, screenshotBuffer);
     console.log('✅ Screenshot saved to:', artifactPath);
   } finally {

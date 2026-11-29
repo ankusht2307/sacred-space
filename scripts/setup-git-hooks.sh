@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Setup Wormhole Git hooks
+# Setup Sacred Space Git hooks
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"
 HOOKS_DIR="${REPO_ROOT}/.git/hooks"
 

@@ -19,7 +19,7 @@ impl S3Storage {
         let mut config_loader = aws_config::defaults(BehaviorVersion::latest()).region(region);
 
         if let (Some(ak), Some(sk)) = (&config.aws_access_key_id, &config.aws_secret_access_key) {
-            let creds = Credentials::new(ak.clone(), sk.clone(), None, None, "wormhole-credentials");
+            let creds = Credentials::new(ak.clone(), sk.clone(), None, None, "sacred-space-credentials");
             config_loader = config_loader.credentials_provider(creds);
         }
 

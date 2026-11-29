@@ -2,7 +2,7 @@ import { promises as fs } from 'fs';
 import path from 'path';
 
 async function createSampleFiles() {
-  const baseDir = '/tmp/wormhole-sync-test/summer_trip';
+  const baseDir = '/tmp/sacred-space-sync-test/summer_trip';
   await fs.mkdir(baseDir, { recursive: true });
 
   const files = ['sunset.png', 'beach.png', 'cocktail.png'];

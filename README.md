@@ -1,8 +1,8 @@
-# 🌀 Wormhole — Personal Cloud & Media Vault
+# 🌀 Sacred Space — Personal Cloud & Media Vault
 
 > **High-Performance, Self-Hosted Personal Cloud Storage powered by Rust, AWS S3, PostgreSQL, and React 19.**
 
-Wormhole is a private, lightning-fast cloud vault designed for storing, organizing, and streaming photos, videos, and documents directly to and from **AWS S3** with zero server bandwidth bottlenecks and complete data ownership.
+Sacred Space is a private, lightning-fast cloud vault designed for storing, organizing, and streaming photos, videos, and documents directly to and from **AWS S3** with zero server bandwidth bottlenecks and complete data ownership.
 
 ---
 
@@ -77,7 +77,7 @@ Wormhole is a private, lightning-fast cloud vault designed for storing, organizi
 
 ## 📋 Prerequisites
 
-Before running Wormhole, ensure you have installed:
+Before running Sacred Space, ensure you have installed:
 
 - **Rust**: Version `1.80+` (`rustup update`)
 - **Node.js**: Version `18.0+` & `npm`
@@ -88,7 +88,7 @@ Before running Wormhole, ensure you have installed:
 
 ## 🌿 Branching Strategy & Environment Separation
 
-Wormhole enforces strict data isolation between environments:
+Sacred Space enforces strict data isolation between environments:
 
 | Branch | Environment | AWS S3 Bucket (ap-south-1) | Purpose |
 | :--- | :--- | :--- | :--- |
@@ -104,15 +104,15 @@ Wormhole enforces strict data isolation between environments:
 
 ## 🚀 Quick Start Guide
 
-Wormhole includes automated onboarding harnesses that set up dependencies, install Git hooks, and launch all services with a single command.
+Sacred Space includes automated onboarding harnesses that set up dependencies, install Git hooks, and launch all services with a single command.
 
 ### 1. One-Step Development Harness Setup
 
 After cloning the repository, simply run the setup harness:
 
 ```bash
-git clone https://github.com/ankusht2307/wormhole.git
-cd wormhole
+git clone https://github.com/ankusht2307/sacred-space.git
+cd sacred-space
 
 # Run setup harness:
 ./create-harness
@@ -151,10 +151,10 @@ Launch PostgreSQL (via Docker) and both dev servers (Axum + Vite) with a single 
 
 | Command | File Path | Description |
 | :--- | :--- | :--- |
-| **`./create-harness`** | [`scripts/create-harness.sh`](file:///Users/ankushthakur/git/projects/wormhole/scripts/create-harness.sh) | Complete 1-step environment setup: validates toolchains, installs Git hooks, generates `.env`, and installs backend & frontend dependencies. |
-| **`./run-all`** | [`scripts/run-all.sh`](file:///Users/ankushthakur/git/projects/wormhole/scripts/run-all.sh) | 1-step runner: checks dependencies, verifies Docker, starts PostgreSQL, syncs S3 bucket to branch, boots backend, waits for health check, and starts frontend. |
-| **`setup-git-hooks`** | [`scripts/setup-git-hooks.sh`](file:///Users/ankushthakur/git/projects/wormhole/scripts/setup-git-hooks.sh) | Installs the `post-checkout` hook into `.git/hooks/` to automate bucket switching. |
-| **`post-checkout`** | [`scripts/post-checkout`](file:///Users/ankushthakur/git/projects/wormhole/scripts/post-checkout) | Automatically toggles `AWS_S3_BUCKET` in `.env` between `wormhole-vault` (on `main`) and `wormhole-vault-dev` (on `develop`). |
+| **`./create-harness`** | [`scripts/create-harness.sh`](file:///Users/ankushthakur/git/projects/sacredspace/scripts/create-harness.sh) | Complete 1-step environment setup: validates toolchains, installs Git hooks, generates `.env`, and installs backend & frontend dependencies. |
+| **`./run-all`** | [`scripts/run-all.sh`](file:///Users/ankushthakur/git/projects/sacredspace/scripts/run-all.sh) | 1-step runner: checks dependencies, verifies Docker, starts PostgreSQL, syncs S3 bucket to branch, boots backend, waits for health check, and starts frontend. |
+| **`setup-git-hooks`** | [`scripts/setup-git-hooks.sh`](file:///Users/ankushthakur/git/projects/sacredspace/scripts/setup-git-hooks.sh) | Installs the `post-checkout` hook into `.git/hooks/` to automate bucket switching. |
+| **`post-checkout`** | [`scripts/post-checkout`](file:///Users/ankushthakur/git/projects/sacredspace/scripts/post-checkout) | Automatically toggles `AWS_S3_BUCKET` in `.env` between `wormhole-vault` (on `main`) and `wormhole-vault-dev` (on `develop`). |
 
 #### Built-in Guardrails & Error Reporting
 
@@ -249,7 +249,7 @@ Open your browser at **`http://localhost:5173`**.
 ### 4. Uploading Entire Directory Trees
 1. Open the upload modal by clicking the upload button.
 2. Click **`Upload Entire Folder`**.
-3. Select any folder from your computer. Wormhole preserves nested folder hierarchies and automatically creates subfolders in S3 and the database.
+3. Select any folder from your computer. Sacred Space preserves nested folder hierarchies and automatically creates subfolders in S3 and the database.
 
 ### 5. Viewing & Managing Media
 - **Lightbox Preview**: Click any thumbnail in the grid to open the full-screen media viewer.
@@ -365,7 +365,7 @@ All endpoints are hosted at `http://localhost:4000/api`.
 ## 📁 Repository Structure
 
 ```
-wormhole/
+sacred-space/
 ├── backend/                  # Rust Axum API service
 │   ├── migrations/           # SQLx migration scripts
 │   │   ├── 20240101000000_init.sql

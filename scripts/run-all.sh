@@ -11,7 +11,7 @@ NC="\033[0m" # No Color
 
 echo ""
 echo -e "${CYAN}${BOLD}====================================================${NC}"
-echo -e "${CYAN}${BOLD}         🚀 Wormhole Development Runner             ${NC}"
+echo -e "${CYAN}${BOLD}         🚀 Sacred Space Development Runner         ${NC}"
 echo -e "${CYAN}${BOLD}====================================================${NC}"
 echo ""
 
@@ -53,12 +53,12 @@ fi
 
 # Check Device Bridge
 if [ -f "${REPO_ROOT}/backend/src/device_bridge/main.swift" ]; then
-    if [ ! -f "${REPO_ROOT}/backend/bin/wormhole-device-bridge" ] || [ "${REPO_ROOT}/backend/src/device_bridge/main.swift" -nt "${REPO_ROOT}/backend/bin/wormhole-device-bridge" ]; then
+    if [ ! -f "${REPO_ROOT}/backend/bin/sacred-space-device-bridge" ] || [ "${REPO_ROOT}/backend/src/device_bridge/main.swift" -nt "${REPO_ROOT}/backend/bin/sacred-space-device-bridge" ]; then
         if command -v swiftc &> /dev/null; then
             echo -e "  ⚙️ Compiling native Apple ImageCaptureCore device bridge..."
             mkdir -p "${REPO_ROOT}/backend/bin"
-            swiftc -O "${REPO_ROOT}/backend/src/device_bridge/main.swift" -o "${REPO_ROOT}/backend/bin/wormhole-device-bridge"
-            echo -e "  ${GREEN}✓ Native device bridge compiled:${NC} backend/bin/wormhole-device-bridge"
+            swiftc -O "${REPO_ROOT}/backend/src/device_bridge/main.swift" -o "${REPO_ROOT}/backend/bin/sacred-space-device-bridge"
+            echo -e "  ${GREEN}✓ Native device bridge compiled:${NC} backend/bin/sacred-space-device-bridge"
         fi
     fi
 fi
@@ -72,7 +72,7 @@ echo -e "${BLUE}${BOLD}[2/4] Checking Docker & Database Services...${NC}"
 # Check Docker CLI
 if ! command -v docker &> /dev/null; then
     echo -e "  ${RED}❌ Docker is not installed on this system!${NC}"
-    echo -e "     Wormhole requires Docker for the local PostgreSQL database."
+    echo -e "     Sacred Space requires Docker for the local PostgreSQL database."
     echo -e "     Please install Docker Desktop: https://www.docker.com/products/docker-desktop/"
     exit 1
 fi
@@ -96,7 +96,7 @@ echo -n "  ⏳ Waiting for PostgreSQL to accept connections..."
 RETRIES=20
 READY=0
 while [ $RETRIES -gt 0 ]; do
-    if docker exec wormhole-postgres pg_isready -U wormhole -d wormhole >/dev/null 2>&1; then
+    if docker exec sacred-space-postgres pg_isready -U sacred_space -d sacred_space >/dev/null 2>&1; then
         READY=1
         break
     fi
@@ -107,7 +107,7 @@ done
 echo ""
 
 if [ $READY -eq 0 ]; then
-    echo -e "  ${RED}❌ Timed out waiting for PostgreSQL container 'wormhole-postgres' to be ready.${NC}"
+    echo -e "  ${RED}❌ Timed out waiting for PostgreSQL container 'sacred-space-postgres' to be ready.${NC}"
     echo -e "     Check logs with: ${YELLOW}docker compose logs postgres${NC}"
     exit 1
 fi
@@ -156,7 +156,7 @@ fi
 # Setup clean shutdown trap
 cleanup() {
     echo ""
-    echo -e "${YELLOW}🛑 Shutting down Wormhole development servers...${NC}"
+    echo -e "${YELLOW}🛑 Shutting down Sacred Space development servers...${NC}"
     if [ -n "$BACKEND_PID" ]; then
         kill "$BACKEND_PID" 2>/dev/null || true
     fi
@@ -211,7 +211,7 @@ FRONTEND_PID=$!
 
 echo ""
 echo -e "${GREEN}${BOLD}====================================================${NC}"
-echo -e "${GREEN}${BOLD}   🌟 All Wormhole Services are Live!               ${NC}"
+echo -e "${GREEN}${BOLD}   🌟 All Sacred Space Services are Live!           ${NC}"
 echo -e "${GREEN}${BOLD}====================================================${NC}"
 echo -e "   🌐 Frontend UI:  ${CYAN}${BOLD}http://localhost:5173${NC}"
 echo -e "   🔌 Backend API:  ${CYAN}${BOLD}http://localhost:4000${NC}"

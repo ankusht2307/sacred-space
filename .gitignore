@@ -29,8 +29,8 @@ Thumbs.db
 # Docker volume data if mounted locally
 postgres_data/
 
-# Wormhole device bridge binary, cache, and staging
+# Sacred Space device bridge binary, cache, and staging
 backend/bin/
-.wormhole_staging/
+.sacred_space_staging/
 .cache/
 

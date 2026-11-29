@@ -10,7 +10,7 @@ async function sleep(ms) {
 }
 
 async function createSampleFile() {
-  const testDir = '/tmp/wormhole-test-assets';
+  const testDir = '/tmp/sacred-space-test-assets';
   await fs.mkdir(testDir, { recursive: true });
   const filePath = path.join(testDir, 'aurora_space_test.png');
 

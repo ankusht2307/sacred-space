@@ -1,25 +1,25 @@
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: wormhole-postgres
+    container_name: sacred-space-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: wormhole
-      POSTGRES_PASSWORD: wormhole
-      POSTGRES_DB: wormhole
+      POSTGRES_USER: sacred_space
+      POSTGRES_PASSWORD: sacred_space
+      POSTGRES_DB: sacred_space
     ports:
       - "5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U wormhole -d wormhole"]
+      test: ["CMD-SHELL", "pg_isready -U sacred_space -d sacred_space"]
       interval: 5s
       timeout: 5s
       retries: 5
 
   minio:
     image: quay.io/minio/minio:latest
-    container_name: wormhole-minio
+    container_name: sacred-space-minio
     restart: unless-stopped
     command: server /data --console-address ":9001"
     environment:
@@ -39,15 +39,15 @@ services:
 
   minio-init:
     image: quay.io/minio/mc:latest
-    container_name: wormhole-minio-init
+    container_name: sacred-space-minio-init
     depends_on:
       - minio
     entrypoint: >
       /bin/sh -c "
       sleep 2;
       until /usr/bin/mc alias set local http://minio:9000 minioadmin minioadmin; do sleep 1; done;
-      /usr/bin/mc mb --ignore-existing local/wormhole-personal-vault;
-      /usr/bin/mc anonymous set download local/wormhole-personal-vault;
+      /usr/bin/mc mb --ignore-existing local/sacred-space-personal-vault;
+      /usr/bin/mc anonymous set download local/sacred-space-personal-vault;
       exit 0;
       "
 

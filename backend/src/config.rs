@@ -20,7 +20,7 @@ impl Config {
         let _ = dotenvy::dotenv();
 
         let database_url = env::var("DATABASE_URL")
-            .unwrap_or_else(|_| "postgres://wormhole:wormhole@localhost:5433/wormhole".to_string());
+            .unwrap_or_else(|_| "postgres://sacred_space:sacred_space@localhost:5433/sacred_space".to_string());
 
         let host = env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
         let port = env::var("PORT")
@@ -32,7 +32,7 @@ impl Config {
         let aws_access_key_id = env::var("AWS_ACCESS_KEY_ID").ok();
         let aws_secret_access_key = env::var("AWS_SECRET_ACCESS_KEY").ok();
         let aws_s3_bucket = env::var("AWS_S3_BUCKET")
-            .unwrap_or_else(|_| "wormhole-personal-vault".to_string());
+            .unwrap_or_else(|_| "sacred-space-personal-vault".to_string());
         let aws_endpoint_url = env::var("AWS_ENDPOINT_URL").ok();
 
         let presigned_upload_expiry_secs = env::var("PRESIGNED_UPLOAD_EXPIRY_SECS")

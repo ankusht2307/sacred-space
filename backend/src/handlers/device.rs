@@ -12,19 +12,19 @@ use std::process::Command;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
-/// Helper to locate the compiled wormhole-device-bridge binary
+/// Helper to locate the compiled sacred-space-device-bridge binary
 fn get_bridge_binary_path() -> PathBuf {
     // Check relative to current working directory
-    let candidate = PathBuf::from("backend/bin/wormhole-device-bridge");
+    let candidate = PathBuf::from("backend/bin/sacred-space-device-bridge");
     if candidate.exists() {
         return candidate;
     }
-    let candidate2 = PathBuf::from("bin/wormhole-device-bridge");
+    let candidate2 = PathBuf::from("bin/sacred-space-device-bridge");
     if candidate2.exists() {
         return candidate2;
     }
     // Fallback: check ../backend/bin
-    let candidate3 = PathBuf::from("../backend/bin/wormhole-device-bridge");
+    let candidate3 = PathBuf::from("../backend/bin/sacred-space-device-bridge");
     if candidate3.exists() {
         return candidate3;
     }
@@ -84,7 +84,7 @@ pub async fn get_device_catalog(
 
     if !bridge_path.exists() {
         return Err(AppError::Internal(
-            "wormhole-device-bridge executable not found. Please compile it with swiftc.".to_string(),
+            "sacred-space-device-bridge executable not found. Please compile it with swiftc.".to_string(),
         ));
     }
 
@@ -281,7 +281,7 @@ pub async fn start_device_sync(
     let bridge_path = get_bridge_binary_path();
     if !bridge_path.exists() {
         return Err(AppError::Internal(
-            "wormhole-device-bridge executable not found.".to_string(),
+            "sacred-space-device-bridge executable not found.".to_string(),
         ));
     }
 
@@ -399,7 +399,7 @@ pub async fn start_device_sync(
             total_bytes / (1024 * 1024)
         );
 
-        let staging_dir = PathBuf::from(".wormhole_staging");
+        let staging_dir = PathBuf::from(".sacred_space_staging");
         if !staging_dir.exists() {
             let _ = tokio::fs::create_dir_all(&staging_dir).await;
         }
@@ -411,7 +411,7 @@ pub async fn start_device_sync(
         let mut child = match tokio::process::Command::new(&bridge_path)
             .arg("worker")
             .arg("--dest-dir")
-            .arg(".wormhole_staging")
+            .arg(".sacred_space_staging")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -419,7 +419,7 @@ pub async fn start_device_sync(
         {
             Ok(c) => c,
             Err(e) => {
-                error!("❌ Failed to spawn wormhole-device-bridge worker: {}", e);
+                error!("❌ Failed to spawn sacred-space-device-bridge worker: {}", e);
                 let mut p = state_worker.sync_progress.write().await;
                 p.is_syncing = false;
                 p.status = format!("Failed to spawn device bridge: {}", e);

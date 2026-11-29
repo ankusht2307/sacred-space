@@ -5,7 +5,7 @@ const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrom
 const BASE_URL = 'http://localhost:5173';
 const ARTIFACT_DIR = '/Users/ankushthakur/.gemini/antigravity-ide/brain/60f6aede-0108-4520-9ef7-40754166c9ff';
 
-console.log('🚀 Starting Chrome DevTools Protocol E2E Test Suite for Wormhole...');
+console.log('🚀 Starting Chrome DevTools Protocol E2E Test Suite for Sacred Space...');
 
 const chrome = spawn(CHROME_PATH, [
   '--headless=new',
@@ -102,7 +102,7 @@ console.log(`🌐 Chrome connected: ${versionData.Browser}`);
   });
 
   const initData = initialCheck.result.value;
-  assert(initData.hasLogo, 'Logo "WORMHOLE" renders in header');
+  assert(initData.hasLogo, 'Logo "SACRED SPACE" renders in header');
   assert(initData.hasUploadBtn, 'Upload Media button exists');
   assert(initData.hasStatsGrid, 'Stats grid cards render (Total, Photos, Videos, Docs, Favorites)');
   assert(initData.hasFilterTabs, 'Filter category tabs render');
